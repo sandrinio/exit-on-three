@@ -4,7 +4,10 @@ id: "EPIC-002"
 parent: ""
 children: []
 cites: []
-cited_by: []
+cited_by: 
+  - "[[EPIC-004]]"
+  - "[[EPIC-005]]"
+  - "[[EPIC-009]]"
 status: "Draft"
 remote_id: ""
 raw_path: ".cleargate/delivery/pending-sync/EPIC-002_parallel_core_m2.md"
@@ -49,4 +52,5 @@ Scale the experience cleanly from 2–5 players up to 18 players on one call whi
 <!-- BEGIN relations -->
 ## Relations
 - Parent: none
+- Cited by (3): [[EPIC-004]], [[EPIC-005]], [[EPIC-009]]
 <!-- END relations -->

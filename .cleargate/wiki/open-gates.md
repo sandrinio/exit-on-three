@@ -13,6 +13,14 @@ Open items of every ingested type whose `approved` is not `true`, with their rea
 
 - [[EPIC-003]] — epic · status: Draft — fail: parent-approved, interrogation-resolved, existing-surfaces-verified, testing-strategy-complete
 
+- [[EPIC-005]] — epic · status: Draft — fail: parent-approved, interrogation-resolved, testing-strategy-complete
+
+- [[EPIC-006]] — epic · status: Draft — fail: parent-approved, interrogation-resolved, testing-strategy-complete
+
+- [[EPIC-007]] — epic · status: Draft — fail: parent-approved, interrogation-resolved, testing-strategy-complete
+
+- [[EPIC-009]] — epic · status: Draft — fail: parent-approved, interrogation-resolved, testing-strategy-complete
+
 
 
 ## Gate 2 — Pending Story Ambiguity Clearance

@@ -48,8 +48,8 @@ The first adventure takes place in a sealed research facility. Every answer foll
 | Action | Default (Trackpad-Friendly) | Optional FPS Mode |
 | :--- | :--- | :--- |
 | **Move** | `W A S D` or Arrow keys | `W A S D` or Arrow keys |
-| **Look** | Click + Drag on canvas (`>= 6px` drag threshold, pitch clamped) | Toggle Pointer Lock with `[L]` |
-| **Interact** | `[E]` or Left-Click (`< 6px` movement) within range (`<= 3.5m`) | `[E]` or Left-Click at crosshair |
+| **Look** | **Mouse-Follow** on hover (with gentle edge-turn near left/right 10% edges, pitch clamped); HUD button **`Look: Mouse` / `Look: Drag`** switches to Click + Drag (`>= 6px` threshold) | Toggle Pointer Lock with `[L]` |
+| **Interact** | `[E]` or Left-Click (`< 6px` movement in Drag mode) within range (`<= 3.6m`) | `[E]` or Left-Click at crosshair |
 | **3D Ping** | `[Q]` or Right-Click (`contextmenu` suppressed) | `[Q]` or Right-Click |
 | **Shared Clue Drawer** | `[Tab]` | `[Tab]` |
 | **Unstuck Snap-Back** | `[U]` *(returns to current room spawn)* | `[U]` |

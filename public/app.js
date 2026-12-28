@@ -2,6 +2,7 @@ import {
   ROOMS,
   DIFFICULTIES,
   AIRLOCK_HOLD_MS,
+  formatTemplate,
   getScenario,
   getRoomObjectiveKey,
   getRoomInteractables
@@ -13,15 +14,19 @@ import { sfx, toggleMute } from '/audio.js';
 
 const localesRes = await fetch('/locales/en.json');
 const LOCALES = await localesRes.json();
-const t = (key) => LOCALES[key] ?? key;
+const t = (key, vars) => formatTemplate(LOCALES[key] ?? key, vars);
 
 installDialogFallbacks();
+for (const dlg of document.querySelectorAll('dialog')) {
+  dlg.addEventListener('close', () => setTimeout(syncPointerUi, 0));
+}
 
 const lobbyDialog = document.getElementById('lobby-dialog');
 const lobbyEntry = document.getElementById('lobby-entry');
 const lobbyWaiting = document.getElementById('lobby-waiting');
 const nicknameInput = document.getElementById('nickname-input');
 const createRoomBtn = document.getElementById('create-room-btn');
+const soloPracticeBtn = document.getElementById('solo-practice-btn');
 const joinForm = document.getElementById('join-form');
 const roomCodeInput = document.getElementById('room-code-input');
 const lobbyError = document.getElementById('lobby-error');
@@ -32,6 +37,9 @@ const readyBtn = document.getElementById('ready-btn');
 const readyStatus = document.getElementById('ready-status');
 const diffBtns = [...document.querySelectorAll('.diff-btn')];
 const diffSummary = document.getElementById('diff-summary');
+const seedInput = document.getElementById('seed-input');
+const applySeedBtn = document.getElementById('apply-seed-btn');
+const randomSeedBtn = document.getElementById('random-seed-btn');
 
 const hudTop = document.getElementById('hud-top');
 const roomBadge = document.getElementById('room-badge');
@@ -40,6 +48,8 @@ const roomCodeBadge = document.getElementById('room-code-badge');
 const copyLinkBtn = document.getElementById('copy-link-btn');
 const timerEl = document.getElementById('timer');
 const drawerBtn = document.getElementById('drawer-btn');
+const lookModeBtn = document.getElementById('look-mode-btn');
+const wuLookText = document.getElementById('wu-look-text');
 const controlsBtn = document.getElementById('controls-btn');
 const unstuckBtn = document.getElementById('unstuck-btn');
 const muteBtn = document.getElementById('mute-btn');
@@ -55,6 +65,15 @@ const airlockBannerText = document.getElementById('airlock-banner-text');
 const airlockReadyBtn = document.getElementById('airlock-ready-btn');
 const airlockProgressFill = document.getElementById('airlock-progress-fill');
 const rosterEl = document.getElementById('roster');
+const soloBar = document.getElementById('solo-bar');
+const soloHopBtn = document.getElementById('solo-hop-btn');
+const soloJumpSelect = document.getElementById('solo-jump-select');
+const warmupCard = document.getElementById('warmup-card');
+const warmupDismissBtn = document.getElementById('warmup-dismiss-btn');
+const minimapWrap = document.getElementById('minimap-wrap');
+const minimapCanvas = document.getElementById('minimap');
+const minimapCtx = minimapCanvas.getContext('2d');
+const minimapLabel = document.getElementById('minimap-label');
 const stationDock = document.getElementById('station-dock');
 const stationList = document.getElementById('station-list');
 const interactPrompt = document.getElementById('interact-prompt');
@@ -62,6 +81,20 @@ const interactBtn = document.getElementById('interact-btn');
 const interactLabel = document.getElementById('interact-label');
 const pingBtn = document.getElementById('ping-btn');
 const toastStack = document.getElementById('toast-stack');
+const connBanner = document.getElementById('conn-banner');
+const crosshairEl = document.getElementById('crosshair');
+const lockHintEl = document.getElementById('lock-hint');
+let pointerLocked = false;
+
+function syncPointerUi() {
+  crosshairEl.classList.toggle('hidden', !pointerLocked);
+  const showHint =
+    !pointerLocked &&
+    roomState?.phase === 'playing' &&
+    world.getLookMode() === 'follow' &&
+    !document.querySelector('dialog[open]');
+  lockHintEl.classList.toggle('hidden', !showHint);
+}
 
 const debriefDialog = document.getElementById('debrief-dialog');
 const debriefEyebrow = document.getElementById('debrief-eyebrow');
@@ -76,6 +109,125 @@ let myPlayerId = null;
 let roomState = null;
 let focusedTarget = null;
 let serverOffsetMs = 0;
+let warmupDismissed = false;
+const warmupDone = { look: false, move: false, ping: false };
+
+function markWarmup(action) {
+  if (warmupDismissed || warmupDone[action]) return;
+  warmupDone[action] = true;
+  const el = document.getElementById(`wu-${action}`);
+  if (el) {
+    el.classList.add('done');
+    const chk = el.querySelector('.wu-check');
+    if (chk) chk.textContent = '✓';
+  }
+  sfx.click();
+  if (warmupDone.look && warmupDone.move && warmupDone.ping) {
+    showToast('Controls mastered! Explore and escape together.', 2600);
+    setTimeout(() => {
+      warmupDismissed = true;
+      warmupCard.classList.add('hidden');
+    }, 1800);
+  }
+}
+
+function drawMinimap() {
+  if (!roomState || roomState.phase !== 'playing') return;
+  const pose = world.getCameraPose();
+  const isLab = pose.wing === 'lab_a' || pose.wing === 'lab_b';
+  const b = isLab
+    ? { minX: -10, maxX: 10, minZ: -14, maxZ: 0 }
+    : ROOMS[pose.wing]?.bounds || ROOMS.intake.bounds;
+
+  const w = minimapCanvas.width;
+  const h = minimapCanvas.height;
+  const pad = 12;
+  const spanX = b.maxX - b.minX;
+  const spanZ = b.maxZ - b.minZ;
+  const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+  const offX = (w - spanX * scale) / 2;
+  const offZ = (h - spanZ * scale) / 2;
+  const tx = (x) => offX + (x - b.minX) * scale;
+  const tz = (z) => offZ + (z - b.minZ) * scale;
+
+  minimapCtx.clearRect(0, 0, w, h);
+  minimapCtx.fillStyle = '#0b1424';
+  minimapCtx.fillRect(0, 0, w, h);
+
+  // Room floor bounds
+  minimapCtx.fillStyle = '#18253b';
+  minimapCtx.strokeStyle = isLab ? '#38bdf8' : ROOMS[pose.wing]?.accent || '#38bdf8';
+  minimapCtx.lineWidth = 2;
+  minimapCtx.fillRect(tx(b.minX), tz(b.minZ), spanX * scale, spanZ * scale);
+  minimapCtx.strokeRect(tx(b.minX), tz(b.minZ), spanX * scale, spanZ * scale);
+
+  // Glass divider for Observation Labs
+  if (isLab) {
+    minimapCtx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    minimapCtx.lineWidth = 2;
+    minimapCtx.setLineDash([4, 3]);
+    minimapCtx.beginPath();
+    minimapCtx.moveTo(tx(0), tz(-14));
+    minimapCtx.lineTo(tx(0), tz(0));
+    minimapCtx.stroke();
+    minimapCtx.setLineDash([]);
+  }
+
+  // Obstacles
+  const obsRooms = isLab ? [ROOMS.lab_a, ROOMS.lab_b] : [ROOMS[pose.wing]].filter(Boolean);
+  minimapCtx.fillStyle = '#334155';
+  for (const r of obsRooms) {
+    for (const ob of r.obstacles) {
+      minimapCtx.fillRect(
+        tx(ob.minX),
+        tz(ob.minZ),
+        (ob.maxX - ob.minX) * scale,
+        (ob.maxZ - ob.minZ) * scale
+      );
+    }
+  }
+
+  // Interactable station dots
+  const sc = getScenario(roomState.difficulty, roomState.seed);
+  const items = isLab
+    ? [...getRoomInteractables('lab_a', roomState.difficulty, roomState.seed), ...getRoomInteractables('lab_b', roomState.difficulty, roomState.seed)]
+    : getRoomInteractables(pose.wing, roomState.difficulty, roomState.seed);
+  for (const it of items) {
+    let color = it.accent || '#38bdf8';
+    if (it.kind === 'puzzle' && roomState.puzzles[it.id]?.solved) color = '#34d399';
+    else if (it.kind === 'clue' && sc.clues[it.id] && roomState.clues[it.id]?.discovered) color = '#94a3b8';
+    minimapCtx.fillStyle = color;
+    minimapCtx.beginPath();
+    minimapCtx.arc(tx(it.position.x), tz(it.position.z), it.kind === 'clue' ? 2.6 : 3.5, 0, Math.PI * 2);
+    minimapCtx.fill();
+  }
+
+  // Remote players in view
+  for (const p of roomState.players) {
+    if (p.id === myPlayerId || !p.connected) continue;
+    const sameView = isLab ? (p.wing === 'lab_a' || p.wing === 'lab_b') : p.wing === pose.wing;
+    if (!sameView) continue;
+    minimapCtx.fillStyle = p.color;
+    minimapCtx.beginPath();
+    minimapCtx.arc(tx(p.pose.x), tz(p.pose.z), 3.8, 0, Math.PI * 2);
+    minimapCtx.fill();
+  }
+
+  // Local player triangle facing yaw (forward = -sin(yaw), -cos(yaw))
+  const lx = tx(pose.x);
+  const lz = tz(pose.z);
+  const fx = -Math.sin(pose.yaw);
+  const fz = -Math.cos(pose.yaw);
+  minimapCtx.fillStyle = '#ffffff';
+  minimapCtx.beginPath();
+  minimapCtx.moveTo(lx + fx * 7, lz + fz * 7);
+  minimapCtx.lineTo(lx - fz * 4 - fx * 4, lz + fx * 4 - fz * 4);
+  minimapCtx.lineTo(lx + fz * 4 - fx * 4, lz - fx * 4 - fz * 4);
+  minimapCtx.closePath();
+  minimapCtx.fill();
+
+  minimapLabel.textContent = isLab ? 'Lab A | Glass | Lab B' : t(ROOMS[pose.wing]?.shortKey || pose.wing);
+}
 
 function formatMs(ms) {
   if (ms == null || !Number.isFinite(ms)) return '--:--';
@@ -107,6 +259,10 @@ async function copyInvite() {
 }
 
 const net = createNetClient({
+  onStatus(status) {
+    if (status === 'closed') connBanner.classList.remove('hidden');
+    else if (status === 'open') connBanner.classList.add('hidden');
+  },
   onMessage(msg) {
     if (msg.type === 'welcome') {
       myPlayerId = msg.playerId;
@@ -137,16 +293,29 @@ const net = createNetClient({
 
 const puzzleUI = createPuzzleUI({
   t,
-  send: (p) => net.send(p),
+  send: (p) => {
+    const ok = net.send(p);
+    if (!ok) {
+      const fb = document.getElementById('puzzle-feedback');
+      if (fb) {
+        fb.className = 'form-error';
+        fb.textContent = 'Disconnected from server — please restart or refresh.';
+      }
+      showToast('Disconnected from server — reconnecting…', 3000);
+    }
+    return ok;
+  },
   onFeedback: (kind) => (kind === 'ok' ? sfx.unlock() : sfx.error())
 });
 
 function interactWith(target) {
   if (!target || !roomState || roomState.phase !== 'playing') return;
+  world.exitLock();
   sfx.click();
   if (target.kind === 'clue') puzzleUI.openClue(target.id);
   else if (target.kind === 'puzzle') puzzleUI.openPuzzle(target.id);
   else if (target.kind === 'lever') net.send({ type: 'lever_arm', leverId: target.id });
+  syncPointerUi();
 }
 
 const world = createWorld(document.getElementById('scene'), {
@@ -154,6 +323,11 @@ const world = createWorld(document.getElementById('scene'), {
   onPing: (pt) => { sfx.ping(); net.send({ type: 'ping_3d', ...pt }); },
   onPose: (pose) => net.sendPose(pose),
   onStep: () => sfx.step(),
+  onWarmupAction: markWarmup,
+  onPointerLockChange: (locked) => {
+    pointerLocked = locked;
+    syncPointerUi();
+  },
   onTargetChange: (tgt) => {
     focusedTarget = tgt;
     if (tgt && roomState?.phase === 'playing') {
@@ -167,9 +341,11 @@ const world = createWorld(document.getElementById('scene'), {
 
 function handleEvent(ev, prevPhase) {
   if (!ev) return;
-  const sc = getScenario(roomState?.difficulty || 'medium');
+  const sc = getScenario(roomState?.difficulty || 'medium', roomState?.seed);
   if (ev.kind === 'difficulty_changed') {
     showToast(`Difficulty set to ${t(DIFFICULTIES[ev.difficulty]?.labelKey || ev.difficulty)}`, 2400);
+  } else if (ev.kind === 'seed_changed') {
+    showToast(`Seed set to ${ev.seed} — fresh clues generated!`, 2600);
   } else if (ev.kind === 'toast' && ev.key) {
     showToast(t(ev.key));
   } else if (ev.kind === 'split_labs') {
@@ -220,8 +396,8 @@ function handleEvent(ev, prevPhase) {
 
 function renderStationDock(me) {
   if (!me || roomState.phase !== 'playing') return;
-  const sc = getScenario(roomState.difficulty);
-  const items = getRoomInteractables(me.wing, roomState.difficulty);
+  const sc = getScenario(roomState.difficulty, roomState.seed);
+  const items = getRoomInteractables(me.wing, roomState.difficulty, roomState.seed);
   stationList.innerHTML = '';
   for (const item of items) {
     const btn = document.createElement('button');
@@ -274,6 +450,9 @@ function renderAll(forceSnap = false) {
     hudTop.classList.add('hidden');
     objectiveBar.classList.add('hidden');
     rosterEl.classList.add('hidden');
+    soloBar.classList.add('hidden');
+    warmupCard.classList.add('hidden');
+    minimapWrap.classList.add('hidden');
     stationDock.classList.add('hidden');
     interactPrompt.classList.add('hidden');
     leverBanner.classList.add('hidden');
@@ -287,6 +466,9 @@ function renderAll(forceSnap = false) {
 
     diffBtns.forEach((b) => b.classList.toggle('active', b.dataset.diff === roomState.difficulty));
     diffSummary.textContent = t(diffDef.subKey);
+    if (document.activeElement !== seedInput) {
+      seedInput.value = roomState.seed || '';
+    }
 
     lobbyPlayerList.innerHTML = '';
     for (const p of roomState.players) {
@@ -300,8 +482,13 @@ function renderAll(forceSnap = false) {
 
     const connected = roomState.players.filter((p) => p.connected);
     const readyCount = connected.filter((p) => p.ready).length;
-    readyBtn.textContent = me?.ready ? 'Cancel Ready' : "I'm Ready";
-    readyStatus.textContent = `${readyCount}/${connected.length} ready` + (connected.length < 2 ? ' (need 2+)' : '');
+    if (roomState.soloMode) {
+      readyBtn.textContent = me?.ready ? 'Cancel Ready' : 'Start Solo Practice';
+      readyStatus.textContent = 'Solo mode — starts immediately';
+    } else {
+      readyBtn.textContent = me?.ready ? 'Cancel Ready' : "I'm Ready";
+      readyStatus.textContent = `${readyCount}/${connected.length} ready` + (connected.length < 2 ? ' (need 2+)' : '');
+    }
   } else if (phase === 'playing') {
     if (lobbyDialog.open) lobbyDialog.close();
     if (debriefDialog.open) debriefDialog.close();
@@ -309,9 +496,24 @@ function renderAll(forceSnap = false) {
     hudTop.classList.remove('hidden');
     objectiveBar.classList.remove('hidden');
     rosterEl.classList.remove('hidden');
+    minimapWrap.classList.remove('hidden');
+    if (!warmupDismissed) warmupCard.classList.remove('hidden');
     stationDock.classList.remove('hidden');
 
     const wing = me?.wing || 'intake';
+    if (roomState.soloMode) {
+      soloBar.classList.remove('hidden');
+      const inLabs = wing === 'lab_a' || wing === 'lab_b';
+      soloHopBtn.classList.toggle('hidden', !inLabs);
+      soloHopBtn.textContent = wing === 'lab_a' ? 'Hop to Lab B' : 'Hop to Lab A';
+      for (const opt of soloJumpSelect.options) {
+        if (opt.value === 'core' || opt.value === 'airlock') {
+          opt.disabled = !roomState.roomsOrder?.includes(opt.value);
+        }
+      }
+    } else {
+      soloBar.classList.add('hidden');
+    }
     const roomDef = ROOMS[wing];
     roomBadge.textContent = t(roomDef.shortKey);
     roomBadge.style.borderColor = roomDef.accent;
@@ -354,11 +556,14 @@ function renderAll(forceSnap = false) {
     if (lobbyDialog.open) lobbyDialog.close();
     leverBanner.classList.add('hidden');
     airlockBanner.classList.add('hidden');
+    soloBar.classList.add('hidden');
+    warmupCard.classList.add('hidden');
+    minimapWrap.classList.add('hidden');
     interactPrompt.classList.add('hidden');
     if (!debriefDialog.open) debriefDialog.showModal();
 
     const totalMs = roomState.escapedAt && roomState.startedAt ? roomState.escapedAt - roomState.startedAt : 0;
-    debriefEyebrow.textContent = `Sector 8 Cleared · ${t(diffDef.labelKey)} Difficulty`;
+    debriefEyebrow.textContent = `Sector 8 Cleared · ${t(diffDef.labelKey)} · Seed ${roomState.seed}`;
     const stats = [
       { label: 'Total Time', value: formatMs(totalMs) },
       { label: 'Room 1: Intake', value: formatMs(roomState.splits?.intakeMs) },
@@ -372,6 +577,7 @@ function renderAll(forceSnap = false) {
     stats.push({ label: 'Clues Found', value: String(roomState.stats?.cluesDiscovered ?? 0) });
     stats.push({ label: 'Clues Shared', value: String(roomState.stats?.cluesShared ?? 0) });
     stats.push({ label: 'Pings & Notes', value: `${roomState.stats?.pingsSent ?? 0} / ${roomState.stats?.notesPosted ?? 0}` });
+    stats.push({ label: 'Seed', value: String(roomState.seed || '') });
 
     debriefStats.innerHTML = '';
     for (const s of stats) {
@@ -381,6 +587,7 @@ function renderAll(forceSnap = false) {
       debriefStats.appendChild(card);
     }
   }
+  syncPointerUi();
 }
 
 setInterval(() => {
@@ -392,7 +599,7 @@ setInterval(() => {
   const activeLever = Object.entries(roomState.levers || {}).find(([, lv]) => lv.armedUntil > now);
   if (activeLever) {
     const [id, lv] = activeLever;
-    const sc = getScenario(roomState.difficulty);
+    const sc = getScenario(roomState.difficulty, roomState.seed);
     const remainingMs = Math.max(0, lv.armedUntil - now);
     leverBanner.classList.remove('hidden');
     leverBannerText.textContent = `${t(sc.levers[id]?.shortKey || id)} ARMED by ${lv.armedBy} — ${(remainingMs / 1000).toFixed(1)}s left!`;
@@ -406,11 +613,32 @@ setInterval(() => {
     airlockBannerText.textContent = `LAUNCHING IN ${(rem / 1000).toFixed(1)}s…`;
     airlockProgressFill.style.width = `${Math.min(100, ((AIRLOCK_HOLD_MS - rem) / AIRLOCK_HOLD_MS) * 100)}%`;
   }
+
+  drawMinimap();
 }, 100);
 
 createRoomBtn.addEventListener('click', () => {
   lobbyError.textContent = '';
-  net.createRoom(nicknameInput.value.trim() || 'Explorer');
+  net.createRoom(nicknameInput.value.trim() || 'Explorer', false);
+});
+
+soloPracticeBtn.addEventListener('click', () => {
+  lobbyError.textContent = '';
+  net.createRoom(nicknameInput.value.trim() || 'Host', true);
+});
+
+soloHopBtn.addEventListener('click', () => net.send({ type: 'solo_switch_lab' }));
+
+soloJumpSelect.addEventListener('change', () => {
+  const roomId = soloJumpSelect.value;
+  if (!roomId) return;
+  net.send({ type: 'solo_jump_room', roomId });
+  soloJumpSelect.value = '';
+});
+
+warmupDismissBtn.addEventListener('click', () => {
+  warmupDismissed = true;
+  warmupCard.classList.add('hidden');
 });
 
 joinForm.addEventListener('submit', (e) => {
@@ -427,6 +655,16 @@ diffBtns.forEach((btn) => {
   });
 });
 
+applySeedBtn.addEventListener('click', () => {
+  const val = seedInput.value.trim().toUpperCase();
+  if (!val) return;
+  net.send({ type: 'set_seed', seed: val });
+});
+
+randomSeedBtn.addEventListener('click', () => {
+  net.send({ type: 'set_seed', seed: '' });
+});
+
 readyBtn.addEventListener('click', () => {
   const me = roomState?.players.find((p) => p.id === myPlayerId);
   net.send({ type: 'set_ready', ready: !me?.ready });
@@ -439,7 +677,34 @@ airlockReadyBtn.addEventListener('click', () => {
 
 copyLinkBtn.addEventListener('click', copyInvite);
 lobbyCopyBtn.addEventListener('click', copyInvite);
-drawerBtn.addEventListener('click', () => puzzleUI.toggleDrawer());
+drawerBtn.addEventListener('click', () => { world.exitLock(); puzzleUI.toggleDrawer(); syncPointerUi(); });
+
+function applyLookMode(mode, notify = false) {
+  const next = mode === 'drag' ? 'drag' : 'follow';
+  world.setLookMode(next);
+  document.body.dataset.lookMode = next;
+  try { localStorage.setItem('e3_look_mode', next); } catch {}
+  lookModeBtn.dataset.mode = next;
+  lookModeBtn.textContent = next === 'follow' ? 'Look: Mouse' : 'Look: Drag';
+  if (wuLookText) {
+    wuLookText.textContent = next === 'follow' ? 'Click 3D view & move mouse to look' : 'Drag canvas to look around';
+  }
+  syncPointerUi();
+  if (notify) {
+    showToast(next === 'follow' ? 'Camera: Mouse follow (click 3D view)' : 'Camera: Click & drag', 2200);
+  }
+}
+
+let savedLookMode = 'follow';
+try {
+  if (localStorage.getItem('e3_look_mode') === 'drag') savedLookMode = 'drag';
+} catch {}
+applyLookMode(savedLookMode, false);
+
+lookModeBtn.addEventListener('click', () => {
+  applyLookMode(world.getLookMode() === 'follow' ? 'drag' : 'follow', true);
+});
+
 controlsBtn.addEventListener('click', () => controlsOverlay.classList.toggle('hidden'));
 unstuckBtn.addEventListener('click', () => world.teleportToSpawn());
 interactBtn.addEventListener('click', () => interactWith(focusedTarget));
@@ -452,7 +717,7 @@ window.addEventListener('keydown', (e) => {
   if (!roomState || roomState.phase !== 'playing') return;
   const tag = e.target?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-  if (e.code === 'Tab') { e.preventDefault(); puzzleUI.toggleDrawer(); }
+  if (e.code === 'Tab') { e.preventDefault(); world.exitLock(); puzzleUI.toggleDrawer(); syncPointerUi(); }
   else if (e.code === 'KeyM') muteBtn.setAttribute('aria-pressed', String(toggleMute()));
 });
 

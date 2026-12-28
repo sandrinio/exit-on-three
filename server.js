@@ -6,6 +6,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   SCENARIO_ID,
+  SEED_ALPHABET,
   MAX_PLAYERS,
   MIN_PLAYERS_TO_START,
   PING_DURATION_MS,
@@ -39,6 +40,21 @@ function generateRoomCode(existing) {
   throw new Error('Failed to generate unique room code');
 }
 
+function generateSeed(exclude = null) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    let seed = '';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) seed += SEED_ALPHABET[bytes[i] % SEED_ALPHABET.length];
+    if (!exclude || seed !== exclude) return seed;
+  }
+  return 'SEED' + Date.now().toString(36).toUpperCase().slice(-4);
+}
+
+function sanitizeSeed(input) {
+  if (typeof input !== 'string') return '';
+  return input.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+}
+
 function sanitizeText(input, maxLen) {
   if (typeof input !== 'string') return '';
   return input.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
@@ -59,8 +75,8 @@ function cloneDraft(draft) {
   return draft;
 }
 
-function createScenarioProgress(difficulty) {
-  const scenario = getScenario(difficulty);
+function createScenarioProgress(difficulty, seed) {
+  const scenario = getScenario(difficulty, seed);
   const clues = {};
   for (const c of Object.values(scenario.clues)) {
     clues[c.id] = {
@@ -94,14 +110,17 @@ function createScenarioProgress(difficulty) {
   return { scenario, clues, puzzles, levers };
 }
 
-function createInitialRoomState(code, difficulty = 'medium', now = Date.now()) {
+function createInitialRoomState(code, difficulty = 'medium', soloMode = false, seed = null, now = Date.now()) {
   const diffId = DIFFICULTY_IDS.includes(difficulty) ? difficulty : 'medium';
-  const progress = createScenarioProgress(diffId);
+  const roomSeed = sanitizeSeed(seed) || generateSeed();
+  const progress = createScenarioProgress(diffId, roomSeed);
 
   return {
     code,
     scenarioId: SCENARIO_ID,
     difficulty: diffId,
+    seed: roomSeed,
+    soloMode: Boolean(soloMode),
     scenario: progress.scenario,
     phase: 'lobby', // lobby | playing | escaped
     createdAt: now,
@@ -189,6 +208,8 @@ function serializeRoomFor(room, viewer) {
     code: room.code,
     scenarioId: room.scenarioId,
     difficulty: room.difficulty,
+    seed: room.seed,
+    soloMode: Boolean(room.soloMode),
     roomsOrder: [...room.scenario.roomsOrder],
     leverWindowMs: room.scenario.leverWindowMs,
     phase: room.phase,
@@ -353,7 +374,8 @@ export function createServer(options = {}) {
   function maybeStartGame(room) {
     if (room.phase !== 'lobby') return;
     const connectedPlayers = [...room.players.values()].filter((p) => p.connected);
-    if (connectedPlayers.length < MIN_PLAYERS_TO_START) return;
+    const minPlayers = room.soloMode ? 1 : MIN_PLAYERS_TO_START;
+    if (connectedPlayers.length < minPlayers) return;
     if (!connectedPlayers.every((p) => p.ready)) return;
 
     room.phase = 'playing';
@@ -378,7 +400,9 @@ export function createServer(options = {}) {
     room.leverTimers.clear();
     clearAirlockTimer(room);
 
-    const fresh = createInitialRoomState(room.code, room.difficulty);
+    const nextSeed = generateSeed(room.seed);
+    const fresh = createInitialRoomState(room.code, room.difficulty, room.soloMode, nextSeed);
+    room.seed = fresh.seed;
     room.scenario = fresh.scenario;
     room.phase = startInPlaying ? 'playing' : 'lobby';
     room.startedAt = startInPlaying ? Date.now() : null;
@@ -522,7 +546,7 @@ export function createServer(options = {}) {
 
     if (isCreate) {
       const code = generateRoomCode(rooms);
-      room = createInitialRoomState(code, msg.difficulty);
+      room = createInitialRoomState(code, msg.difficulty, Boolean(msg.soloMode), msg.seed);
       rooms.set(code, room);
     } else {
       const code = sanitizeText(msg.roomCode, 12).toUpperCase();
@@ -642,7 +666,7 @@ export function createServer(options = {}) {
           if (!DIFFICULTY_IDS.includes(msg.difficulty)) return;
           if (room.difficulty === msg.difficulty) return;
           room.difficulty = msg.difficulty;
-          const progress = createScenarioProgress(msg.difficulty);
+          const progress = createScenarioProgress(msg.difficulty, room.seed);
           room.scenario = progress.scenario;
           room.clues = progress.clues;
           room.puzzles = progress.puzzles;
@@ -650,6 +674,22 @@ export function createServer(options = {}) {
           room.playerHints.clear();
           room.hintsUsed.clear();
           broadcastRoomState(room, { kind: 'difficulty_changed', difficulty: msg.difficulty });
+          break;
+        }
+
+        case 'set_seed': {
+          if (room.phase !== 'lobby') return;
+          const nextSeed = sanitizeSeed(msg.seed) || generateSeed(room.seed);
+          if (room.seed === nextSeed) return;
+          room.seed = nextSeed;
+          const progress = createScenarioProgress(room.difficulty, room.seed);
+          room.scenario = progress.scenario;
+          room.clues = progress.clues;
+          room.puzzles = progress.puzzles;
+          room.levers = progress.levers;
+          room.playerHints.clear();
+          room.hintsUsed.clear();
+          broadcastRoomState(room, { kind: 'seed_changed', seed: room.seed, key: 'toast.seed_changed' });
           break;
         }
 
@@ -975,6 +1015,58 @@ export function createServer(options = {}) {
           if (!room.airlockTimer && room.phase === 'playing') {
             broadcastRoomState(room);
           }
+          break;
+        }
+
+        case 'solo_switch_lab': {
+          if (!room.soloMode) {
+            sendJson(ws, { type: 'error', key: 'error.solo_only', message: 'Solo Practice only.' });
+            return;
+          }
+          if (room.phase !== 'playing') return;
+          if (player.wing !== 'lab_a' && player.wing !== 'lab_b') return;
+          const nextWing = player.wing === 'lab_a' ? 'lab_b' : 'lab_a';
+          const sp = ROOMS[nextWing].spawn;
+          const pos = clampToRoom(nextWing, sp.x, sp.z);
+          player.wing = nextWing;
+          player.pose = { x: pos.x, y: 0, z: pos.z, yaw: sp.yaw };
+          broadcastRoomState(room, { kind: 'solo_hop', wing: nextWing, key: 'toast.solo_hop' });
+          break;
+        }
+
+        case 'solo_jump_room': {
+          if (!room.soloMode) {
+            sendJson(ws, { type: 'error', key: 'error.solo_only', message: 'Solo Practice only.' });
+            return;
+          }
+          if (room.phase !== 'playing') return;
+          const target = msg.roomId;
+          if (!ROOMS[target]) return;
+          if (target === 'core' && !room.scenario.roomsOrder.includes('core')) return;
+          if (target === 'airlock' && !room.scenario.roomsOrder.includes('airlock')) return;
+          if (target === 'lab_a' || target === 'lab_b') {
+            room.doors.door_intake = true;
+          } else if (target === 'core') {
+            room.doors.door_intake = true;
+            room.doors.door_bulkhead = true;
+            for (const c of Object.values(room.clues)) {
+              c.shared = true;
+              c.visibleTo = ['intake', 'lab_a', 'lab_b', 'core', 'airlock'];
+            }
+          } else if (target === 'airlock') {
+            room.doors.door_intake = true;
+            room.doors.door_bulkhead = true;
+            room.doors.door_core = true;
+            for (const c of Object.values(room.clues)) {
+              c.shared = true;
+              c.visibleTo = ['intake', 'lab_a', 'lab_b', 'core', 'airlock'];
+            }
+          }
+          const sp = ROOMS[target].spawn;
+          const pos = clampToRoom(target, sp.x, sp.z);
+          player.wing = target;
+          player.pose = { x: pos.x, y: 0, z: pos.z, yaw: sp.yaw };
+          broadcastRoomState(room, { kind: 'solo_jump', wing: target });
           break;
         }
 

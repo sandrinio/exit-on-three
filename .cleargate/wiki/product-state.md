@@ -6,7 +6,7 @@
 
 | Type | Total | Open | Shipped |
 |------|-------|--------|---------|
-| Epics | 3 | 3 | 0 |
+| Epics | 9 | 7 | 0 |
 | Sprints | 0 | 0 | 0 |
 | Proposals | 0 | 0 | 0 |
 | CRs | 0 | 0 | 0 |
@@ -21,6 +21,14 @@
 - [[EPIC-002]] — status: Draft
 
 - [[EPIC-003]] — status: Draft
+
+- [[EPIC-005]] — status: Draft
+
+- [[EPIC-006]] — status: Draft
+
+- [[EPIC-007]] — status: Draft
+
+- [[EPIC-009]] — status: Draft
 
 
 

@@ -4,7 +4,13 @@ id: "EPIC-001"
 parent: ""
 children: []
 cites: []
-cited_by: []
+cited_by: 
+  - "[[EPIC-004]]"
+  - "[[EPIC-005]]"
+  - "[[EPIC-006]]"
+  - "[[EPIC-007]]"
+  - "[[EPIC-008]]"
+  - "[[EPIC-009]]"
 status: "Active"
 remote_id: ""
 raw_path: ".cleargate/delivery/pending-sync/EPIC-001_playable_core_m1.md"
@@ -54,4 +60,5 @@ Validate the signature "across the glass" cooperative loop, trackpad ergonomics,
 <!-- BEGIN relations -->
 ## Relations
 - Parent: none
+- Cited by (6): [[EPIC-004]], [[EPIC-005]], [[EPIC-006]], [[EPIC-007]], [[EPIC-008]], [[EPIC-009]]
 <!-- END relations -->

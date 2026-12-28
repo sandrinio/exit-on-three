@@ -4,7 +4,9 @@ id: "EPIC-003"
 parent: ""
 children: []
 cites: []
-cited_by: []
+cited_by: 
+  - "[[EPIC-008]]"
+  - "[[EPIC-009]]"
 status: "Draft"
 remote_id: ""
 raw_path: ".cleargate/delivery/pending-sync/EPIC-003_airlock_finale_release_m3.md"
@@ -49,4 +51,5 @@ Close the 40–50 minute team adventure cleanly, prevent stalls when teammates g
 <!-- BEGIN relations -->
 ## Relations
 - Parent: none
+- Cited by (2): [[EPIC-008]], [[EPIC-009]]
 <!-- END relations -->

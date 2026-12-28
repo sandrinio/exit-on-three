@@ -102,7 +102,141 @@ function makeNameplateTexture(nickname, symbol, color) {
   return tex;
 }
 
-export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange, onStep }) {
+function makeFloorTexture(accent = '#38bdf8') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#1b283f';
+  ctx.fillRect(0, 0, 256, 256);
+
+  ctx.fillStyle = '#20304a';
+  ctx.fillRect(6, 6, 116, 116);
+  ctx.fillRect(134, 6, 116, 116);
+  ctx.fillRect(6, 134, 116, 116);
+  ctx.fillRect(134, 134, 116, 116);
+
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 252, 252);
+  ctx.beginPath();
+  ctx.moveTo(128, 0); ctx.lineTo(128, 256);
+  ctx.moveTo(0, 128); ctx.lineTo(256, 128);
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.25;
+  for (const [rx, ry] of [[16, 16], [112, 16], [144, 16], [240, 16], [16, 112], [240, 112], [16, 144], [240, 144], [16, 240], [112, 240], [144, 240], [240, 240]]) {
+    ctx.beginPath();
+    ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeWallTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#2a3a54');
+  grad.addColorStop(0.65, '#334663');
+  grad.addColorStop(1, '#233147');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 252, 252);
+  ctx.beginPath();
+  ctx.moveTo(0, 168); ctx.lineTo(256, 168);
+  ctx.moveTo(128, 0); ctx.lineTo(128, 256);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+  ctx.fillRect(0, 174, 256, 10);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  return tex;
+}
+
+function makeWayfindingTexture(label, accent = '#38bdf8') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(12, 12, 232, 232, 22);
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.moveTo(128, 34);
+  ctx.lineTo(192, 114);
+  ctx.lineTo(154, 114);
+  ctx.lineTo(154, 168);
+  ctx.lineTo(102, 168);
+  ctx.lineTo(102, 114);
+  ctx.lineTo(64, 114);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 26px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 128, 206);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeServerRackTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0f1c2e';
+  ctx.fillRect(0, 0, 128, 256);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 120, 248);
+
+  for (let y = 18; y < 236; y += 26) {
+    ctx.fillStyle = '#17253b';
+    ctx.fillRect(14, y, 100, 18);
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(20, y + 6, 48, 6);
+    ctx.fillStyle = y % 52 === 18 ? '#34d399' : '#f59e0b';
+    ctx.fillRect(88, y + 5, 8, 8);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(100, y + 5, 8, 8);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange, onStep, onWarmupAction, onPointerLockChange }) {
   let renderer = null;
   let webglAvailable = true;
   try {
@@ -116,21 +250,24 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   }
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#0c1423');
-  scene.fog = new THREE.Fog('#0c1423', 18, 48);
+  scene.background = new THREE.Color('#131e33');
+  scene.fog = new THREE.Fog('#131e33', 24, 62);
 
   const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 100);
   camera.rotation.order = 'YXZ';
 
-  // Crisp bright lighting (zero expensive shadow maps)
-  scene.add(new THREE.HemisphereLight('#dceeff', '#1f2937', 1.45));
-  const dir = new THREE.DirectionalLight('#f8fafc', 0.9);
-  dir.position.set(8, 16, 12);
+  // Bright, crisp lighting tuned for low-brightness laptop displays (zero shadow maps)
+  scene.add(new THREE.HemisphereLight('#eef6ff', '#334155', 1.85));
+  const dir = new THREE.DirectionalLight('#ffffff', 1.0);
+  dir.position.set(10, 18, 12);
   scene.add(dir);
+  const fill = new THREE.DirectionalLight('#bae6fd', 0.55);
+  fill.position.set(-10, 14, -28);
+  scene.add(fill);
 
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85, metalness: 0.1 });
-  const floorMat = new THREE.MeshStandardMaterial({ color: '#131d2e', roughness: 0.9, metalness: 0.05 });
-  const ceilMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.95 });
+  const wallTex = makeWallTexture();
+  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.78, metalness: 0.08 });
+  const ceilMat = new THREE.MeshStandardMaterial({ color: '#24344e', emissive: '#142033', emissiveIntensity: 0.75, roughness: 0.85 });
 
   function addBox(w, h, d, x, y, z, mat, parent = scene) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -146,7 +283,11 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     const cx = (b.minX + b.maxX) / 2;
     const cz = (b.minZ + b.maxZ) / 2;
 
-    addBox(w, 0.1, d, cx, -0.05, cz, floorMat);
+    const floorTex = makeFloorTexture(room.accent);
+    floorTex.repeat.set(Math.max(2, Math.round(w / 2.2)), Math.max(2, Math.round(d / 2.2)));
+    const rFloorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.82, metalness: 0.08 });
+
+    addBox(w, 0.1, d, cx, -0.05, cz, rFloorMat);
     addBox(w, 0.1, d, cx, WALL_HEIGHT + 0.05, cz, ceilMat);
 
     const accentMat = new THREE.MeshStandardMaterial({
@@ -185,7 +326,8 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
 
   Object.values(ROOMS).forEach(buildRoomShell);
 
-  // Room Seal posters (always visible inside each wing for Airlock recall!)
+  // Room Seal posters are rebuilt dynamically per seed inside rebuildScenarioObjects()
+  const SEAL_GLYPH = { circle: '●', triangle: '▲', diamond: '◆', square: '■' };
   function addSealPoster(glyph, label, accent, x, y, z, rotY = 0) {
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.95, 0.95),
@@ -193,13 +335,56 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     );
     mesh.position.set(x, y, z);
     mesh.rotation.y = rotY;
-    scene.add(mesh);
+    scenarioGroup.add(mesh);
   }
-  addSealPoster('▲', 'SEAL #1', '#f59e0b', -5.4, 2.5, 0.16, 0);
-  addSealPoster('◆', 'SEAL #2', '#22d3ee', -5.0, 2.9, -13.84, 0);
-  addSealPoster('◆', 'SEAL #2', '#f472b6', 5.0, 2.9, -13.84, 0);
-  addSealPoster('●', 'SEAL #3', '#10b981', 0, 3.2, -20.36, 0);
-  addSealPoster('■', 'SEAL #4', '#a78bfa', 5.0, 2.4, -41.8, 0);
+
+  // Floor wayfinding decals
+  function addWayfindingDecal(label, accent, x, z, rotZ = 0) {
+    const decal = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.7, 1.7),
+      new THREE.MeshBasicMaterial({ map: makeWayfindingTexture(label, accent), transparent: true, opacity: 0.92 })
+    );
+    decal.rotation.x = -Math.PI / 2;
+    decal.rotation.z = rotZ;
+    decal.position.set(x, 0.025, z);
+    scene.add(decal);
+  }
+  addWayfindingDecal('BLAST DOOR', '#f59e0b', 0, 3.0, 0);
+  addWayfindingDecal('GLASS WALL', '#22d3ee', -3.6, -7.0, -Math.PI / 2);
+  addWayfindingDecal('GLASS WALL', '#f472b6', 3.6, -7.0, Math.PI / 2);
+  addWayfindingDecal('CORE CONSOLE', '#10b981', 0, -18.2, 0);
+  addWayfindingDecal('AIRLOCK', '#a78bfa', 0, -35.8, 0);
+
+  // Blinking server racks in Room 3 (Core) — offset away from clue boards at z = -22
+  const rackTex = makeServerRackTexture();
+  const rackMat = new THREE.MeshStandardMaterial({ map: rackTex, roughness: 0.5, metalness: 0.35 });
+  const rackSideMat = new THREE.MeshStandardMaterial({ color: '#142236', roughness: 0.6, metalness: 0.4 });
+  const rackLights = [];
+  const rackPlacements = [
+    [-11.35, -16.4, Math.PI / 2],
+    [-11.35, -18.8, Math.PI / 2],
+    [-11.35, -25.2, Math.PI / 2],
+    [-11.35, -27.6, Math.PI / 2],
+    [11.35, -16.4, -Math.PI / 2],
+    [11.35, -18.8, -Math.PI / 2],
+    [11.35, -25.2, -Math.PI / 2],
+    [11.35, -27.6, -Math.PI / 2]
+  ];
+  rackPlacements.forEach(([rx, rz, ry], idx) => {
+    const rack = new THREE.Group();
+    rack.position.set(rx, 0, rz);
+    rack.rotation.y = ry;
+    addBox(1.1, 2.9, 0.55, 0, 1.45, 0, rackSideMat, rack);
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(0.98, 2.7), rackMat);
+    front.position.set(0, 1.45, 0.285);
+    rack.add(front);
+    const ledMat = new THREE.MeshBasicMaterial({ color: idx % 2 === 0 ? '#10b981' : '#38bdf8' });
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 0.05), ledMat);
+    led.position.set(0, 2.72, 0.29);
+    rack.add(led);
+    rackLights.push({ mat: ledMat, phase: idx * 0.9, base: idx % 2 === 0 ? 0x10b981 : 0x38bdf8 });
+    scene.add(rack);
+  });
 
   // Outer perimeter walls
   // Room 1: Intake (z ∈ [0, 12], x ∈ [-8, 8])
@@ -278,6 +463,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   scene.add(scenarioGroup);
 
   let builtDifficulty = null;
+  let builtSeed = null;
   let interactMeshes = [];
   const leverHandles = new Map();
   const puzzleLights = new Map();
@@ -293,7 +479,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     core_console: 'CORE CONSOLE'
   };
 
-  function rebuildScenarioObjects(difficulty) {
+  function rebuildScenarioObjects(difficulty, seed = 'SECTOR8') {
     while (scenarioGroup.children.length > 0) {
       scenarioGroup.remove(scenarioGroup.children[0]);
     }
@@ -301,8 +487,16 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     leverHandles.clear();
     puzzleLights.clear();
     builtDifficulty = difficulty;
+    builtSeed = seed;
 
-    const sc = getScenario(difficulty);
+    const sc = getScenario(difficulty, seed);
+
+    // Dynamic Room Seal posters matching the active seed
+    addSealPoster(SEAL_GLYPH[sc.seals.intake], 'SEAL #1', '#f59e0b', -5.4, 2.5, 0.16, 0);
+    addSealPoster(SEAL_GLYPH[sc.seals.labs], 'SEAL #2', '#22d3ee', -5.0, 2.9, -13.84, 0);
+    addSealPoster(SEAL_GLYPH[sc.seals.labs], 'SEAL #2', '#f472b6', 5.0, 2.9, -13.84, 0);
+    addSealPoster(SEAL_GLYPH[sc.seals.core], 'SEAL #3', '#10b981', 0, 3.2, -20.36, 0);
+    addSealPoster(SEAL_GLYPH[sc.seals.airlock], 'SEAL #4', '#a78bfa', 5.0, 2.4, -41.8, 0);
 
     for (const clue of Object.values(sc.clues)) {
       const tex = makeSignTexture(clue.signLines, clue.accent);
@@ -323,8 +517,24 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     for (const pz of Object.values(sc.puzzles)) {
       const group = new THREE.Group();
       group.position.set(pz.position.x, pz.position.y, pz.position.z);
+      const isFreestanding = pz.id === 'puzzle_airlock_recall' || (pz.roomId === 'core' && pz.id !== 'puzzle_core_console');
       if (pz.roomId === 'core' && pz.id !== 'puzzle_core_console') {
         group.rotation.y = pz.position.x < 0 ? 0.45 : -0.45;
+      }
+      if (isFreestanding) {
+        const legH = pz.position.y - 0.55;
+        const leg = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, legH, 0.2),
+          new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.6, roughness: 0.4 })
+        );
+        leg.position.set(0, -0.55 - legH / 2, -0.02);
+        group.add(leg);
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(0.7, 0.08, 0.55),
+          new THREE.MeshStandardMaterial({ color: '#0f172a', metalness: 0.6, roughness: 0.35 })
+        );
+        base.position.set(0, -pz.position.y + 0.04, -0.02);
+        group.add(base);
       }
 
       const chassis = new THREE.Mesh(
@@ -513,6 +723,9 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   let stepAccum = 0;
   let doors = { door_intake: false, door_bulkhead: false, door_core: false, door_airlock: false };
   let lastTarget = null;
+  let lookAccum = 0;
+  let moveAccum = 0;
+  let lookMode = 'follow'; // 'follow' (pointer-lock mouse-follow default) | 'drag' (click + drag)
 
   const keys = new Set();
   let dragging = false;
@@ -522,9 +735,42 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   const raycaster = new THREE.Raycaster();
   const centerNdc = new THREE.Vector2(0, 0);
 
+  function requestLock() {
+    if (lookMode !== 'follow' || document.pointerLockElement === canvas) return;
+    if (document.querySelector('dialog[open]')) return;
+    try {
+      const p = canvas.requestPointerLock?.();
+      p?.catch?.(() => {});
+    } catch {
+      // ignore sandbox/permission blocks
+    }
+  }
+
+  function exitLock() {
+    if (document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  document.addEventListener('pointerlockchange', () => {
+    onPointerLockChange?.(document.pointerLockElement === canvas);
+  });
+
+  function setLookMode(mode) {
+    lookMode = mode === 'drag' ? 'drag' : 'follow';
+    dragging = false;
+    pointerDownPos = null;
+    lastPointer = null;
+    if (lookMode === 'drag') exitLock();
+    onPointerLockChange?.(document.pointerLockElement === canvas);
+  }
+
   function setActive(flag) {
     active = flag;
-    if (!flag) keys.clear();
+    if (!flag) {
+      keys.clear();
+      exitLock();
+    }
   }
 
   function teleportToSpawn(wing = currentWing) {
@@ -540,8 +786,8 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
 
   function applyState(state, playerId, forceSnap = false) {
     localPlayerId = playerId;
-    if (state.difficulty && state.difficulty !== builtDifficulty) {
-      rebuildScenarioObjects(state.difficulty);
+    if ((state.difficulty && state.difficulty !== builtDifficulty) || (state.seed && state.seed !== builtSeed)) {
+      rebuildScenarioObjects(state.difficulty || builtDifficulty || 'medium', state.seed || builtSeed || 'SECTOR8');
     }
 
     const me = state.players.find((p) => p.id === playerId);
@@ -606,7 +852,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     if (hits.length > 0 && hits[0].distance <= INTERACT_RANGE) {
       return hits[0].object.userData;
     }
-    const items = getRoomInteractables(currentWing, builtDifficulty || 'medium');
+    const items = getRoomInteractables(currentWing, builtDifficulty || 'medium', builtSeed || 'SECTOR8');
     let best = null;
     let bestDist = INTERACT_RANGE;
     for (const item of items) {
@@ -621,6 +867,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
 
   function triggerPing() {
     if (!active) return;
+    onWarmupAction?.('ping');
     raycaster.setFromCamera(centerNdc, camera);
     const hits = raycaster.intersectObjects(interactMeshes, false);
     if (hits.length > 0 && hits[0].distance <= 20) {
@@ -638,6 +885,17 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     });
   }
 
+  function interactAtCenter() {
+    raycaster.setFromCamera(centerNdc, camera);
+    const hits = raycaster.intersectObjects(interactMeshes, false);
+    if (hits.length > 0 && hits[0].distance <= INTERACT_RANGE + 1.2) {
+      exitLock();
+      onInteract?.(hits[0].object.userData);
+      return true;
+    }
+    return false;
+  }
+
   function interactAtPointer(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -647,6 +905,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
     raycaster.setFromCamera(ndc, camera);
     const hits = raycaster.intersectObjects(interactMeshes, false);
     if (hits.length > 0 && hits[0].distance <= INTERACT_RANGE + 1.2) {
+      exitLock();
       onInteract?.(hits[0].object.userData);
       return true;
     }
@@ -680,7 +939,15 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   });
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (!active || e.button !== 0) return;
+    if (!active || e.button !== 0 || document.querySelector('dialog[open]')) return;
+    if (lookMode === 'follow') {
+      if (document.pointerLockElement === canvas) {
+        interactAtCenter();
+      } else if (!interactAtPointer(e.clientX, e.clientY)) {
+        requestLock();
+      }
+      return;
+    }
     dragging = true;
     movedDistance = 0;
     pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -688,16 +955,21 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   });
 
   window.addEventListener('pointermove', (e) => {
-    if (!active) return;
+    if (!active || document.querySelector('dialog[open]')) return;
     if (document.pointerLockElement === canvas) {
       yaw -= e.movementX * 0.0028;
       pitch = Math.max(-1.1, Math.min(1.1, pitch - e.movementY * 0.0028));
+      lookAccum += Math.hypot(e.movementX, e.movementY);
+      if (lookAccum >= 18) onWarmupAction?.('look');
       return;
     }
-    if (!dragging || !lastPointer) return;
+    if (lookMode !== 'drag' || !dragging || !lastPointer) return;
     const dx = e.clientX - lastPointer.x;
     const dy = e.clientY - lastPointer.y;
-    movedDistance += Math.hypot(dx, dy);
+    const step = Math.hypot(dx, dy);
+    movedDistance += step;
+    lookAccum += step;
+    if (lookAccum >= 18) onWarmupAction?.('look');
     lastPointer = { x: e.clientX, y: e.clientY };
     yaw -= dx * 0.0045;
     pitch = Math.max(-1.1, Math.min(1.1, pitch - dy * 0.0045));
@@ -706,7 +978,7 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   window.addEventListener('pointerup', (e) => {
     if (!dragging) return;
     dragging = false;
-    if (active && pointerDownPos && movedDistance < 6) {
+    if (active && lookMode === 'drag' && pointerDownPos && movedDistance < 6) {
       interactAtPointer(e.clientX, e.clientY);
     }
     pointerDownPos = null;
@@ -749,6 +1021,8 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
         pos.x = clamped.x;
         pos.z = clamped.z;
         stepAccum += moved;
+        moveAccum += moved;
+        if (moveAccum >= 0.4) onWarmupAction?.('move');
         if (stepAccum > 1.35) {
           stepAccum = 0;
           onStep?.();
@@ -775,6 +1049,11 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
       const opacity = dist < 1.8 ? Math.max(0.22, dist / 1.8) : 1.0;
       entry.bodyMat.opacity = opacity;
       entry.spriteMat.opacity = opacity;
+    }
+
+    for (const rl of rackLights) {
+      const bright = Math.sin(now * 0.0035 + rl.phase) > 0.15;
+      rl.mat.color.setHex(bright ? rl.base : 0x1e293b);
     }
 
     const wallNow = Date.now();
@@ -805,10 +1084,17 @@ export function createWorld(canvas, { onInteract, onPing, onPose, onTargetChange
   return {
     webglAvailable,
     setActive,
+    setLookMode,
+    getLookMode: () => lookMode,
+    requestLock,
+    exitLock,
     teleportToSpawn,
     applyState,
     applyPoses,
     triggerPing,
+    getCameraPose() {
+      return { x: pos.x, z: pos.z, yaw, wing: currentWing };
+    },
     destroy() {
       cancelAnimationFrame(rafId);
       renderer?.dispose();

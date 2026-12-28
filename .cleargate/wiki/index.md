@@ -9,9 +9,14 @@
 - [[EPIC-001]] — Active · no sprint — Playable Core & First Playtest (M1) — Build and E2E-test the M1 zero-build Node.js + Three.js r170 vertical slice
 - [[EPIC-002]] — Draft · no sprint — Parallel Core & Resilient Attendance (M2) — Extend M1 server and Three.js world with Room 3 parallel stations, Central
 - [[EPIC-003]] — Draft · no sprint — Airlock Finale, Hints & Release (M3) — Add Room 4 Airlock finale, per-player progressive hints, AFK fallback, debrief polish,
+- [[EPIC-005]] — Draft · no sprint — Physical 3D Co-op Puzzles — Add server-authoritative latching 3D floor tiles in Room 3 (core) and a
+- [[EPIC-006]] — Draft · no sprint — Avatar Emotes & Live Station Presence — Add rate-limited 3D avatar emotes, walking bob animation, and live terminal-presence badges
+- [[EPIC-007]] — Draft · no sprint — Second Adventure Scenario (*Abyssal-4: Deep Sea Station*) — Decouple hardcoded sector8.js imports behind scenarios/registry.js and add a complete second adventure
+- [[EPIC-009]] — Draft · no sprint — 10–18 Person Call Resilience & Multi-Language Switcher — Add Step Away/Return, AFK prompt fallback, empty-lab Cross to Lab transfer, and
 
 ## Archive
 
+- Epics: 2 Completed
 
 ## Contradictions
 

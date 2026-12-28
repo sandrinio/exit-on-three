@@ -1,7 +1,9 @@
-// Data-driven multi-difficulty scenario definition for Sector 8: Lockdown.
-// Shared identically between server.js (authority + validation + AABB clamp) and public/world.js / public/puzzles.js.
+// Data-driven, deterministically seeded scenario definition for Sector 8: Lockdown.
+// Shared identically between server.js (authority + validation + AABB clamp) and public/*.js.
 
-export const SCENARIO_ID = 'sector8-v2';
+export const SCENARIO_ID = 'sector8-v3';
+export const DEFAULT_SEED = 'SECTOR8';
+export const SEED_ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const MAX_PLAYERS = 18;
 export const MIN_PLAYERS_TO_START = 2;
 export const PLAYER_RADIUS = 0.35;
@@ -65,60 +67,50 @@ export const TOGGLE_SYMBOLS = [
   { id: 'square', glyph: '■', labelKey: 'symbol.square', color: '#f472b6' }
 ];
 
+const SYMBOL_BY_ID = Object.fromEntries(TOGGLE_SYMBOLS.map((s) => [s.id, s]));
+const SYMBOL_SHORT = { circle: 'Circle', triangle: 'Triangle', diamond: 'Diamond', square: 'Square' };
+
 export const ROOMS = {
   intake: {
     id: 'intake',
     nameKey: 'room.intake.name',
     shortKey: 'room.intake.short',
-    sealKey: 'room.intake.seal',
     accent: '#f59e0b',
     bounds: { minX: -8, maxX: 8, minZ: 0, maxZ: 12 },
     spawn: { x: 0, z: 9.6, yaw: 0 },
-    obstacles: [
-      { id: 'desk_center', minX: -1.6, maxX: 1.6, minZ: 5.4, maxZ: 6.6, height: 0.9 }
-    ]
+    obstacles: [{ id: 'desk_center', minX: -1.6, maxX: 1.6, minZ: 5.4, maxZ: 6.6, height: 0.9 }]
   },
   lab_a: {
     id: 'lab_a',
     nameKey: 'room.lab_a.name',
     shortKey: 'room.lab_a.short',
-    sealKey: 'room.lab_a.seal',
     accent: '#22d3ee',
     bounds: { minX: -10, maxX: 0, minZ: -14, maxZ: 0 },
     spawn: { x: -5.0, z: -2.4, yaw: -0.65 },
-    obstacles: [
-      { id: 'lab_a_bench', minX: -7.8, maxX: -6.8, minZ: -9.0, maxZ: -5.0, height: 0.9 }
-    ]
+    obstacles: [{ id: 'lab_a_bench', minX: -7.8, maxX: -6.8, minZ: -9.0, maxZ: -5.0, height: 0.9 }]
   },
   lab_b: {
     id: 'lab_b',
     nameKey: 'room.lab_b.name',
     shortKey: 'room.lab_b.short',
-    sealKey: 'room.lab_b.seal',
     accent: '#f472b6',
     bounds: { minX: 0, maxX: 10, minZ: -14, maxZ: 0 },
     spawn: { x: 5.0, z: -2.4, yaw: 0.65 },
-    obstacles: [
-      { id: 'lab_b_bench', minX: 6.8, maxX: 7.8, minZ: -9.0, maxZ: -5.0, height: 0.9 }
-    ]
+    obstacles: [{ id: 'lab_b_bench', minX: 6.8, maxX: 7.8, minZ: -9.0, maxZ: -5.0, height: 0.9 }]
   },
   core: {
     id: 'core',
     nameKey: 'room.core.name',
     shortKey: 'room.core.short',
-    sealKey: 'room.core.seal',
     accent: '#10b981',
     bounds: { minX: -12, maxX: 12, minZ: -30, maxZ: -14 },
     spawn: { x: 0, z: -16.2, yaw: 0 },
-    obstacles: [
-      { id: 'core_pillar', minX: -1.6, maxX: 1.6, minZ: -23.6, maxZ: -20.4, height: 4.0 }
-    ]
+    obstacles: [{ id: 'core_pillar', minX: -1.6, maxX: 1.6, minZ: -23.6, maxZ: -20.4, height: 4.0 }]
   },
   airlock: {
     id: 'airlock',
     nameKey: 'room.airlock.name',
     shortKey: 'room.airlock.short',
-    sealKey: 'room.airlock.seal',
     accent: '#a78bfa',
     bounds: { minX: -8, maxX: 8, minZ: -42, maxZ: -30 },
     spawn: { x: 0, z: -32.2, yaw: 0 },
@@ -133,10 +125,241 @@ export const DOORS = {
   door_airlock: { id: 'door_airlock', nameKey: 'door.airlock.name', position: { x: 0, y: 0, z: -30.0 }, width: 4.0, height: 3.1 }
 };
 
-export function getScenario(difficulty = 'medium') {
+export function formatTemplate(str, vars = null) {
+  if (typeof str !== 'string' || !vars) return str;
+  return str.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match
+  );
+}
+
+// Pure-JS deterministic PRNG (FNV-1a 32-bit hash -> mulberry32)
+function createRng(seedInput) {
+  const str = String(seedInput || DEFAULT_SEED).toUpperCase();
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  let a = h >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    next,
+    int(min, max) {
+      return min + Math.floor(next() * (max - min + 1));
+    },
+    pick(arr) {
+      return arr[Math.floor(next() * arr.length)];
+    },
+    shuffle(arr) {
+      const out = [...arr];
+      for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(next() * (i + 1));
+        [out[i], out[j]] = [out[j], out[i]];
+      }
+      return out;
+    }
+  };
+}
+
+function fmtTime(totalMin) {
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
+  const mm = String(totalMin % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function formatSwitchLines(bits) {
+  return TOGGLE_SYMBOLS.map((s, i) => `• ${s.glyph} ${SYMBOL_SHORT[s.id]}: ${bits[i] ? 'ON' : 'OFF'}`).join('\n');
+}
+
+function formatSwitchSummary(bits) {
+  return TOGGLE_SYMBOLS.map((s, i) => `${s.glyph} ${bits[i] ? 'ON' : 'OFF'}`).join(', ');
+}
+
+function formatShortSwitchSign(bits) {
+  return [
+    `● ${bits[0] ? 'ON' : 'OFF'}   ▲ ${bits[1] ? 'ON' : 'OFF'}`,
+    `◆ ${bits[2] ? 'ON' : 'OFF'}   ■ ${bits[3] ? 'ON' : 'OFF'}`
+  ];
+}
+
+function uniqueInts(rng, count, min, max, exclude = new Set()) {
+  const set = new Set(exclude);
+  const out = [];
+  while (out.length < count) {
+    const v = rng.int(min, max);
+    if (!set.has(v)) {
+      set.add(v);
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+function makePowerGrid(rng, isHard) {
+  const size = isHard ? 4 : 3;
+  const start = [0, 0];
+  const end = [size - 1, size - 1];
+
+  // Build a guaranteed valid monotone orthogonal witness path from start to end
+  const steps = [
+    ...Array(size - 1).fill('D'),
+    ...Array(size - 1).fill('R')
+  ];
+  const shuffledSteps = rng.shuffle(steps);
+  const path = [[0, 0]];
+  let r = 0;
+  let c = 0;
+  for (const s of shuffledSteps) {
+    if (s === 'D') r++;
+    else c++;
+    path.push([r, c]);
+  }
+  const protectedKeys = new Set(path.map(([pr, pc]) => `${pr},${pc}`));
+  const relay = isHard ? path[rng.int(1, path.length - 2)] : null;
+
+  const offPath = [];
+  for (let rr = 0; rr < size; rr++) {
+    for (let cc = 0; cc < size; cc++) {
+      if (!protectedKeys.has(`${rr},${cc}`)) offPath.push([rr, cc]);
+    }
+  }
+  const targetBlocked = isHard ? Math.min(4, offPath.length) : Math.min(2, offPath.length);
+  const blocked = rng.shuffle(offPath).slice(0, targetBlocked);
+
+  const witnessPath = Array(size * size).fill(false);
+  for (const [pr, pc] of path) witnessPath[pr * size + pc] = true;
+
+  return {
+    size,
+    start,
+    end,
+    blocked,
+    relay,
+    witnessPath,
+    pathHint: path.map(([pr, pc]) => `(${pr},${pc})`).join(' → ')
+  };
+}
+
+function makeNumberOptions(rng, correct, step, count = 4) {
+  const vals = new Set([correct]);
+  while (vals.size < count) {
+    const delta = rng.pick([-3, -2, -1, 1, 2, 3]) * step;
+    const candidate = correct + delta;
+    if (candidate > 0) vals.add(candidate);
+  }
+  const options = rng.shuffle([...vals]);
+  return { options: options.map(String), answerIndex: options.indexOf(correct) };
+}
+
+function makePacketQuiz(rng, isHard) {
+  const isValid = (digits) => {
+    const sum = digits[0] + digits[1] + digits[2];
+    if (sum % 2 !== 0) return false;
+    return isHard ? digits[0] > digits[2] : true;
+  };
+  const randDigits = () => [rng.int(1, 6), rng.int(1, 6), rng.int(1, 6)];
+
+  let good = randDigits();
+  while (!isValid(good)) good = randDigits();
+
+  const bads = [];
+  const seen = new Set([good.join('-')]);
+  let guard = 0;
+  while (bads.length < 2 && guard < 200) {
+    guard++;
+    const cand = randDigits();
+    const key = cand.join('-');
+    if (seen.has(key) || isValid(cand)) continue;
+    seen.add(key);
+    bads.push(cand);
+  }
+  const fmt = (d) => `${d[0]}-${d[1]}-${d[2]} (sum ${d[0] + d[1] + d[2]})`;
+  const all = rng.shuffle([{ d: good, ok: true }, ...bads.map((d) => ({ d, ok: false }))]);
+  return {
+    options: all.map((x) => fmt(x.d)),
+    answerIndex: all.findIndex((x) => x.ok),
+    answerLabel: fmt(good)
+  };
+}
+
+export function getScenario(difficulty = 'medium', seed = DEFAULT_SEED) {
   const diff = DIFFICULTIES[difficulty] || DIFFICULTIES.medium;
+  const normalizedSeed = String(seed || DEFAULT_SEED).toUpperCase();
+  const rng = createRng(`${diff.id}:${normalizedSeed}`);
   const isEasy = diff.id === 'easy';
   const isHard = diff.id === 'hard';
+
+  // 1. Room Seals (randomized per seed!)
+  const sealOrderIds = rng.shuffle(['triangle', 'diamond', 'circle', 'square']);
+  const seals = {
+    intake: sealOrderIds[0],
+    labs: sealOrderIds[1],
+    core: sealOrderIds[2],
+    airlock: sealOrderIds[3]
+  };
+  const sealLabel = (id) => `${SYMBOL_BY_ID[id].glyph} ${SYMBOL_SHORT[id]}`;
+  const sealGlyph = (id) => SYMBOL_BY_ID[id].glyph;
+
+  // 2. Intake visitors, times, badges, origin sector
+  const activePool = rng.shuffle([
+    { label: '▲ Amber', name: 'Amber' },
+    { label: '● Cyan', name: 'Cyan' },
+    { label: '◆ Lime', name: 'Lime' }
+  ]);
+  const activeMinutes = [
+    rng.int(7 * 60 + 10, 7 * 60 + 45),
+    rng.int(8 * 60 + 5, 8 * 60 + 45),
+    rng.int(9 * 60 + 5, 9 * 60 + 50)
+  ];
+  const badgeIds = uniqueInts(rng, 4, 12, 97);
+  const activeVisitors = activePool.map((v, idx) => ({
+    ...v,
+    minutes: activeMinutes[idx],
+    time: fmtTime(activeMinutes[idx]),
+    badge: String(badgeIds[idx]),
+    badgeNum: badgeIds[idx],
+    revoked: false
+  }));
+  const revokedVisitor = {
+    label: '■ Violet',
+    name: 'Violet',
+    minutes: rng.int(6 * 60 + 15, 6 * 60 + 55),
+    badge: String(badgeIds[3]),
+    badgeNum: badgeIds[3],
+    revoked: true
+  };
+  revokedVisitor.time = fmtTime(revokedVisitor.minutes);
+
+  const originChoices = ['Sector 8A', 'Sector 8B', 'Sector 8C', 'Sector 8D'];
+  const originSector = rng.pick(originChoices);
+
+  const pinVisitors = isHard ? [...activeVisitors].reverse() : activeVisitors;
+  const intakePin = pinVisitors.map((v) => v.badge).join('');
+  const boardDisplay = rng.shuffle(isHard ? [...activeVisitors, revokedVisitor] : activeVisitors);
+  const badgeDisplay = rng.shuffle(isHard ? [...activeVisitors, revokedVisitor] : activeVisitors);
+
+  const boardLines = boardDisplay.map((v) => `• ${v.label} — ${v.time}${v.revoked ? ' (REVOKED)' : ''}`).join('\n');
+  const badgeLines = badgeDisplay.map((v) => `• ${v.label} → ${v.badge}${v.revoked ? ' [REVOKED]' : ''}`).join('\n');
+  const orderText = pinVisitors.map((v) => `${v.time} (${v.name} ${v.badge})`).join(' → ');
+
+  // 3. Observation Labs raw & solved patterns
+  const randomBits = () => {
+    while (true) {
+      const b = [rng.next() < 0.5, rng.next() < 0.5, rng.next() < 0.5, rng.next() < 0.5];
+      const ones = b.filter(Boolean).length;
+      if (ones >= 1 && ones <= 3) return b;
+    }
+  };
+  const rawLabA = randomBits();
+  const rawLabB = randomBits();
+  const invertHard = (b) => (isHard ? [b[0], !b[1], b[2], !b[3]] : [...b]);
+  const solLabA = invertHard(rawLabA);
+  const solLabB = invertHard(rawLabB);
 
   const clues = {
     clue_intake_board: {
@@ -146,12 +369,15 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.intake_board.title',
       shortKey: 'clue.intake_board.short',
       bodyKey: isHard ? 'clue.intake_board.body.hard' : 'clue.intake_board.body',
+      vars: { boardLines, originSector },
       position: { x: -7.65, y: 1.75, z: 6.0 },
       facing: 'east',
       accent: '#f59e0b',
-      signLines: isHard
-        ? ['VISITOR SIGN-IN', '■ Violet  06:50 [X]', '◆ Lime    07:30', '▲ Amber   08:15', '● Cyan    09:40']
-        : ['VISITOR SIGN-IN', '▲ Amber   08:15', '● Cyan    09:40', '◆ Lime    07:30', 'Origin: Sector 8B']
+      signLines: [
+        'VISITOR SIGN-IN',
+        ...boardDisplay.map((v) => `${v.label}  ${v.time}${v.revoked ? ' [X]' : ''}`),
+        `Origin: ${originSector}`
+      ].slice(0, 6)
     },
     clue_intake_badges: {
       id: 'clue_intake_badges',
@@ -160,12 +386,15 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.intake_badges.title',
       shortKey: 'clue.intake_badges.short',
       bodyKey: isHard ? 'clue.intake_badges.body.hard' : 'clue.intake_badges.body',
+      vars: { badgeLines, seal1Label: sealLabel(seals.intake) },
       position: { x: 0.0, y: 1.18, z: 6.0 },
       facing: 'up',
       accent: '#34d399',
-      signLines: isHard
-        ? ['BADGE TRAY', '■ Violet = 77 [REVOKED]', '◆ Lime   = 42', '▲ Amber  = 19', '● Cyan   = 85']
-        : ['BADGE TRAY', '◆ Lime  = 42', '▲ Amber = 19', '● Cyan  = 85', 'Seal #1: ▲']
+      signLines: [
+        'BADGE TRAY',
+        ...badgeDisplay.map((v) => `${v.label} = ${v.badge}${v.revoked ? ' [X]' : ''}`),
+        `Seal #1: ${sealGlyph(seals.intake)}`
+      ].slice(0, 6)
     },
     clue_intake_clock: {
       id: 'clue_intake_clock',
@@ -174,6 +403,7 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.intake_clock.title',
       shortKey: 'clue.intake_clock.short',
       bodyKey: isHard ? 'clue.intake_clock.body.hard' : 'clue.intake_clock.body',
+      vars: {},
       position: { x: 7.65, y: 1.75, z: 6.0 },
       facing: 'west',
       accent: '#38bdf8',
@@ -188,12 +418,13 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.lab_a_for_b.title',
       shortKey: 'clue.lab_a_for_b.short',
       bodyKey: isHard ? 'clue.lab_a_for_b.body.hard' : 'clue.lab_a_for_b.body',
+      vars: { patternLines: formatSwitchLines(rawLabB), seal2Label: sealLabel(seals.labs) },
       position: { x: -9.65, y: 1.75, z: -7.0 },
       facing: 'east',
       accent: '#f472b6',
       signLines: isHard
-        ? ['FOR LAB B (RAW)', '● ON  ▲ OFF', '◆ ON  ■ ON', 'INVERT ▲ and ■!', 'Seal #2: ◆']
-        : ['FOR LAB B PANEL', '● Circle    ON', '▲ Triangle  OFF', '◆ Diamond   ON', '■ Square    ON']
+        ? ['FOR LAB B (RAW)', ...formatShortSwitchSign(rawLabB), 'INVERT ▲ and ■!', `Seal #2: ${sealGlyph(seals.labs)}`]
+        : ['FOR LAB B PANEL', ...formatShortSwitchSign(rawLabB), `Seal #2: ${sealGlyph(seals.labs)}`]
     },
     clue_lab_b_for_a: {
       id: 'clue_lab_b_for_a',
@@ -202,12 +433,13 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.lab_b_for_a.title',
       shortKey: 'clue.lab_b_for_a.short',
       bodyKey: isHard ? 'clue.lab_b_for_a.body.hard' : 'clue.lab_b_for_a.body',
+      vars: { patternLines: formatSwitchLines(rawLabA), seal2Label: sealLabel(seals.labs) },
       position: { x: 9.65, y: 1.75, z: -7.0 },
       facing: 'west',
       accent: '#22d3ee',
       signLines: isHard
-        ? ['FOR LAB A (RAW)', '● OFF  ▲ ON', '◆ ON   ■ OFF', 'INVERT ▲ and ■!', 'Seal #2: ◆']
-        : ['FOR LAB A PANEL', '● Circle    OFF', '▲ Triangle  ON', '◆ Diamond   ON', '■ Square    OFF']
+        ? ['FOR LAB A (RAW)', ...formatShortSwitchSign(rawLabA), 'INVERT ▲ and ■!', `Seal #2: ${sealGlyph(seals.labs)}`]
+        : ['FOR LAB A PANEL', ...formatShortSwitchSign(rawLabA), `Seal #2: ${sealGlyph(seals.labs)}`]
     }
   };
 
@@ -222,8 +454,9 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.intake_keypad.error',
       solvedKey: 'puzzle.intake_keypad.solved',
       hintKeys: ['puzzle.intake_keypad.hint1', 'puzzle.intake_keypad.hint2', 'puzzle.intake_keypad.hint3'],
+      vars: { orderText, pin: intakePin },
       length: 6,
-      solution: isHard ? '851942' : '421985',
+      solution: intakePin,
       position: { x: 2.8, y: 1.45, z: 0.45 },
       accent: '#f59e0b'
     },
@@ -237,7 +470,8 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.lab_a_panel.error',
       solvedKey: 'puzzle.lab_a_panel.solved',
       hintKeys: ['puzzle.lab_a_panel.hint1', 'puzzle.lab_a_panel.hint2', 'puzzle.lab_a_panel.hint3'],
-      solution: isHard ? [false, false, true, true] : [false, true, true, false],
+      vars: { patternSummary: formatSwitchSummary(solLabA) },
+      solution: solLabA,
       unlocksLever: 'lever_lab_a',
       position: { x: -5.0, y: 1.45, z: -13.45 },
       accent: '#22d3ee'
@@ -252,7 +486,8 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.lab_b_panel.error',
       solvedKey: 'puzzle.lab_b_panel.solved',
       hintKeys: ['puzzle.lab_b_panel.hint1', 'puzzle.lab_b_panel.hint2', 'puzzle.lab_b_panel.hint3'],
-      solution: isHard ? [true, true, true, false] : [true, false, true, true],
+      vars: { patternSummary: formatSwitchSummary(solLabB) },
+      solution: solLabB,
       unlocksLever: 'lever_lab_b',
       position: { x: 5.0, y: 1.45, z: -13.45 },
       accent: '#f472b6'
@@ -261,6 +496,34 @@ export function getScenario(difficulty = 'medium') {
 
   if (!isEasy) {
     // Intake Audit Quiz (Medium & Hard)
+    let intakeQuestions;
+    let intakeAnswerSummary;
+    if (isHard) {
+      const revOpts = rng.shuffle([revokedVisitor, ...activeVisitors]).map((v) => `${v.label} (${v.badge})`);
+      const revAnsText = `${revokedVisitor.label} (${revokedVisitor.badge})`;
+      const elapsedMin = activeVisitors[2].minutes - activeVisitors[0].minutes;
+      const elapsedQ = makeNumberOptions(rng, elapsedMin, 10, 4);
+      const sumBadges = activeVisitors[0].badgeNum + activeVisitors[1].badgeNum + activeVisitors[2].badgeNum;
+      const sumQ = makeNumberOptions(rng, sumBadges, 6, 4);
+      intakeQuestions = [
+        { prompt: 'Which badge was REVOKED and must be excluded?', options: revOpts, answerIndex: revOpts.indexOf(revAnsText) },
+        { prompt: `Minutes between earliest & latest ACTIVE arrival (${activeVisitors[0].time} → ${activeVisitors[2].time})?`, options: elapsedQ.options.map((x) => `${x} min`), answerIndex: elapsedQ.answerIndex },
+        { prompt: `Sum of the 3 active badge IDs (${activeVisitors.map((v) => v.badge).join(' + ')})?`, options: sumQ.options, answerIndex: sumQ.answerIndex }
+      ];
+      intakeAnswerSummary = `${revAnsText}, ${elapsedMin} min, ${sumBadges}`;
+    } else {
+      const visOpts = rng.shuffle(activeVisitors).map((v) => `${v.label} (${v.time})`);
+      const earliestText = `${activeVisitors[0].label} (${activeVisitors[0].time})`;
+      const secOpts = rng.shuffle(originChoices).slice(0, 3);
+      if (!secOpts.includes(originSector)) secOpts[0] = originSector;
+      const finalSecOpts = rng.shuffle(secOpts);
+      intakeQuestions = [
+        { prompt: 'Which visitor arrived EARLIEST before lockdown?', options: visOpts, answerIndex: visOpts.indexOf(earliestText) },
+        { prompt: 'Which sub-sector logged the lockdown origin?', options: finalSecOpts, answerIndex: finalSecOpts.indexOf(originSector) }
+      ];
+      intakeAnswerSummary = `${earliestText}, ${originSector}`;
+    }
+
     puzzles.puzzle_intake_quiz = {
       id: 'puzzle_intake_quiz',
       roomId: 'intake',
@@ -271,41 +534,89 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.intake_quiz.error',
       solvedKey: 'puzzle.intake_quiz.solved',
       hintKeys: ['puzzle.intake_quiz.hint1', 'puzzle.intake_quiz.hint2', 'puzzle.intake_quiz.hint3'],
+      vars: { answerSummary: intakeAnswerSummary },
       position: { x: -3.2, y: 1.45, z: 0.45 },
       accent: '#38bdf8',
-      questions: isHard
-        ? [
-            {
-              prompt: 'Which badge was REVOKED and must be excluded?',
-              options: ['◆ Lime (42)', '▲ Amber (19)', '● Cyan (85)', '■ Violet (77)'],
-              answerIndex: 3
-            },
-            {
-              prompt: 'Minutes between earliest & latest ACTIVE arrival (07:30 → 09:40)?',
-              options: ['90 min', '110 min', '130 min', '150 min'],
-              answerIndex: 2
-            },
-            {
-              prompt: 'Sum of the 3 active 2-digit badge IDs (42 + 19 + 85)?',
-              options: ['136', '146', '152', '164'],
-              answerIndex: 1
-            }
-          ]
-        : [
-            {
-              prompt: 'Which visitor arrived EARLIEST before lockdown?',
-              options: ['▲ Amber (08:15)', '◆ Lime (07:30)', '● Cyan (09:40)'],
-              answerIndex: 1
-            },
-            {
-              prompt: 'Which sub-sector logged the lockdown origin?',
-              options: ['Sector 8A', 'Sector 8B', 'Sector 8D'],
-              answerIndex: 1
-            }
-          ]
+      questions: intakeQuestions
     };
 
-    // Room 3: Core clues
+    // Room 3: Power Grid (proven solvable!)
+    const power = makePowerGrid(rng, isHard);
+
+    // Room 3: Timeline (events assigned randomized timestamps; modal shows timestamp-free shortKey!)
+    const baseTimes = isHard ? ['03:08', '03:12', '03:14', '03:19', '03:25'] : ['03:12', '03:14', '03:19', '03:25'];
+    const eventPool = isHard ? ['ev_drift', 'ev_spike', 'ev_seal', 'ev_backup', 'ev_beacon'] : ['ev_spike', 'ev_seal', 'ev_backup', 'ev_beacon'];
+    const shortEventName = {
+      ev_drift: 'Coolant Drift',
+      ev_spike: 'Power Spike',
+      ev_seal: 'Bulkhead Seal',
+      ev_backup: 'Backup Core',
+      ev_beacon: 'Rescue Beacon'
+    };
+    const timelineSolution = rng.shuffle(eventPool);
+    let timelineInitial = rng.shuffle(timelineSolution);
+    while (timelineInitial.every((id, i) => id === timelineSolution[i])) {
+      timelineInitial = rng.shuffle(timelineSolution);
+    }
+    const timelineLogDisplay = rng.shuffle(timelineSolution.map((id, i) => ({ id, time: baseTimes[i], name: shortEventName[id] })));
+    const timelineLines = timelineLogDisplay.map((e) => `• ${e.time} — ${e.name}`).join('\n');
+    const orderSummary = timelineSolution.map((id, i) => `${baseTimes[i]} ${shortEventName[id]}`).join(' → ');
+
+    // Room 3: Waveform target (never equal to default {1, 1, 0})
+    const validPhases = [0, 90, 180, 270];
+    let targetWave = { freq: rng.int(1, 4), amp: rng.int(1, 3), phase: rng.pick(validPhases) };
+    while (targetWave.freq === 1 && targetWave.amp === 1 && targetWave.phase === 0) {
+      targetWave = { freq: rng.int(1, 4), amp: rng.int(1, 3), phase: rng.pick(validPhases) };
+    }
+
+    // Room 3: Diagnostics Board & Logic Quiz
+    const busTemps = uniqueInts(rng, 3, 35, 95);
+    const [tempA, tempB, tempC] = busTemps;
+    const minBusIdx = busTemps.indexOf(Math.min(...busTemps));
+    const busNames = ['Bus A', 'Bus B', 'Bus C'];
+    const packetQ = makePacketQuiz(rng, isHard);
+
+    let coreQuestions;
+    let diagBody;
+    let diagSignLines;
+    let coreQuizSummary;
+
+    if (isHard) {
+      const startTemp = rng.int(34, 52);
+      const rate = rng.int(12, 22);
+      const mins = rng.int(2, 4);
+      const finalTemp = startTemp + rate * mins;
+      const tempQ = makeNumberOptions(rng, finalTemp, 6, 4);
+
+      const p0 = rng.int(3, 6);
+      const seq = [p0, p0 * 2, p0 * 2 - 1, (p0 * 2 - 1) * 2, (p0 * 2 - 1) * 2 - 1];
+      const nextVal = seq[4] * 2;
+      const pulseQ = makeNumberOptions(rng, nextVal, 2, 4);
+
+      diagBody = `Thermal readings:\n• Bus B: ${startTemp}°C (rises +${rate}°C/min with no flow)\n\nPacket rule: Valid packets have EVEN sum AND first digit > last digit.\nPulse log: ${seq.join(' → ')} → ?`;
+      diagSignLines = ['DIAGNOSTICS BOARD', `Bus B: ${startTemp}C (+${rate}/min)`, 'Packet: EVEN & 1st>last', `Pulse: ${seq.join(',')},?`];
+      coreQuestions = [
+        { prompt: `Bus B starts at ${startTemp}°C and rises +${rate}°C/min. Temp after ${mins} min?`, options: tempQ.options.map((x) => `${x}°C`), answerIndex: tempQ.answerIndex },
+        { prompt: 'Valid packet has EVEN sum AND first digit > last digit:', options: packetQ.options, answerIndex: packetQ.answerIndex },
+        { prompt: `Next pulse value in ${seq.join(' → ')} → ?`, options: pulseQ.options, answerIndex: pulseQ.answerIndex }
+      ];
+      coreQuizSummary = `${finalTemp}°C, ${packetQ.answerLabel}, ${nextVal}`;
+    } else {
+      const p0 = rng.int(2, 5);
+      const seq = [p0, p0 * 2, p0 * 4, p0 * 8];
+      const nextVal = p0 * 16;
+      const pulseQ = makeNumberOptions(rng, nextVal, 4, 4);
+
+      diagBody = `Thermal readings:\n• Bus A: ${tempA}°C  • Bus B: ${tempB}°C  • Bus C: ${tempC}°C\n\nPacket rule: Valid packets have an EVEN digit sum.\nPump pulse log: ${seq.join(' → ')} → ?`;
+      diagSignLines = ['DIAGNOSTICS BOARD', `A:${tempA}C B:${tempB}C C:${tempC}C`, 'Packet: EVEN digit sum', `Pulse: ${seq.join(',')},?`];
+      coreQuestions = [
+        { prompt: 'Which thermal bus is safest (coolest) to route power?', options: busNames.map((n, i) => `${n} (${busTemps[i]}°C)`), answerIndex: minBusIdx },
+        { prompt: 'Valid packets must have an EVEN digit sum. Pick the valid packet:', options: packetQ.options, answerIndex: packetQ.answerIndex },
+        { prompt: `Next pulse value in ${seq.join(' → ')} → ?`, options: pulseQ.options, answerIndex: pulseQ.answerIndex }
+      ];
+      coreQuizSummary = `${busNames[minBusIdx]} (${busTemps[minBusIdx]}°C), ${packetQ.answerLabel}, ${nextVal}`;
+    }
+
     clues.clue_core_telemetry = {
       id: 'clue_core_telemetry',
       roomId: 'core',
@@ -313,12 +624,11 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.core_telemetry.title',
       shortKey: 'clue.core_telemetry.short',
       bodyKey: isHard ? 'clue.core_telemetry.body.hard' : 'clue.core_telemetry.body',
+      vars: { timelineLines, seal3Label: sealLabel(seals.core) },
       position: { x: -11.65, y: 1.75, z: -22.0 },
       facing: 'east',
       accent: '#10b981',
-      signLines: isHard
-        ? ['TELEMETRY LOG', '03:08 Coolant Drift', '03:12 Power Spike', '03:14 Seal • 03:19 Core', '03:25 Beacon • Seal #3 ●']
-        : ['TELEMETRY LOG', '03:12 Power Spike', '03:14 Bulkhead Seal', '03:19 Backup Core', '03:25 Beacon • Seal #3 ●']
+      signLines: ['TELEMETRY LOG', ...timelineLogDisplay.slice(0, 4).map((e) => `${e.time} ${e.name}`), `Seal #3: ${sealGlyph(seals.core)}`]
     };
     clues.clue_core_oscilloscope = {
       id: 'clue_core_oscilloscope',
@@ -327,12 +637,11 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.core_oscilloscope.title',
       shortKey: 'clue.core_oscilloscope.short',
       bodyKey: isHard ? 'clue.core_oscilloscope.body.hard' : 'clue.core_oscilloscope.body',
+      vars: targetWave,
       position: { x: 11.65, y: 1.75, z: -22.0 },
       facing: 'west',
       accent: '#38bdf8',
-      signLines: isHard
-        ? ['SCOPE SPEC (HARD)', 'Freq: 4 Hz', 'Amp:  3 V', 'Phase: 270°']
-        : ['SCOPE SPEC', 'Freq: 3 Hz', 'Amp:  2 V', 'Phase: 90°']
+      signLines: [isHard ? 'SCOPE SPEC (HARD)' : 'SCOPE SPEC', `Freq:  ${targetWave.freq} Hz`, `Amp:   ${targetWave.amp} V`, `Phase: ${targetWave.phase}°`]
     };
     clues.clue_core_diagnostics = {
       id: 'clue_core_diagnostics',
@@ -341,15 +650,13 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.core_diagnostics.title',
       shortKey: 'clue.core_diagnostics.short',
       bodyKey: isHard ? 'clue.core_diagnostics.body.hard' : 'clue.core_diagnostics.body',
+      vars: { diagBody },
       position: { x: 0, y: 1.9, z: -29.65 },
       facing: 'south',
       accent: '#facc15',
-      signLines: isHard
-        ? ['DIAGNOSTICS BOARD', 'Bus B: 41°C (+18/min)', 'Packet: EVEN & 1st>last', 'Pulse: 3,6,5,10,9,?']
-        : ['DIAGNOSTICS BOARD', 'A:92°C  B:41°C  C:78°C', 'Packet: EVEN digit sum', 'Pulse: 2,4,8,16,?']
+      signLines: diagSignLines
     };
 
-    // Room 3: 4 independent parallel stations + Central Core Console
     puzzles.puzzle_core_power = {
       id: 'puzzle_core_power',
       roomId: 'core',
@@ -360,21 +667,16 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.core_power.error',
       solvedKey: 'puzzle.core_power.solved',
       hintKeys: ['puzzle.core_power.hint1', 'puzzle.core_power.hint2', 'puzzle.core_power.hint3'],
-      size: isHard ? 4 : 3,
-      start: [0, 0],
-      end: isHard ? [3, 3] : [2, 2],
-      blocked: isHard ? [[0, 2], [1, 1], [2, 2], [3, 0]] : [[1, 1], [0, 2]],
-      relay: isHard ? [2, 1] : null,
+      vars: { pathHint: power.pathHint },
+      size: power.size,
+      start: power.start,
+      end: power.end,
+      blocked: power.blocked,
+      relay: power.relay,
+      witnessPath: power.witnessPath,
       position: { x: -7.5, y: 1.45, z: -18.0 },
       accent: '#f59e0b'
     };
-
-    const timelineSolution = isHard
-      ? ['ev_drift', 'ev_spike', 'ev_seal', 'ev_backup', 'ev_beacon']
-      : ['ev_spike', 'ev_seal', 'ev_backup', 'ev_beacon'];
-    const timelineInitial = isHard
-      ? ['ev_backup', 'ev_drift', 'ev_beacon', 'ev_spike', 'ev_seal']
-      : ['ev_backup', 'ev_spike', 'ev_beacon', 'ev_seal'];
 
     puzzles.puzzle_core_timeline = {
       id: 'puzzle_core_timeline',
@@ -386,7 +688,8 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.core_timeline.error',
       solvedKey: 'puzzle.core_timeline.solved',
       hintKeys: ['puzzle.core_timeline.hint1', 'puzzle.core_timeline.hint2', 'puzzle.core_timeline.hint3'],
-      events: timelineSolution.map((id) => ({ id, labelKey: `ev.${id.slice(3)}` })),
+      vars: { orderSummary },
+      events: timelineSolution.map((id) => ({ id, shortKey: `evShort.${id.slice(3)}` })),
       initialOrder: timelineInitial,
       solution: timelineSolution,
       position: { x: -7.5, y: 1.45, z: -26.5 },
@@ -403,7 +706,8 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.core_waveform.error',
       solvedKey: 'puzzle.core_waveform.solved',
       hintKeys: ['puzzle.core_waveform.hint1', 'puzzle.core_waveform.hint2', 'puzzle.core_waveform.hint3'],
-      target: isHard ? { freq: 4, amp: 3, phase: 270 } : { freq: 3, amp: 2, phase: 90 },
+      vars: targetWave,
+      target: targetWave,
       showTargetOverlay: !isHard,
       position: { x: 7.5, y: 1.45, z: -18.0 },
       accent: '#38bdf8'
@@ -419,43 +723,10 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.core_quiz.error',
       solvedKey: 'puzzle.core_quiz.solved',
       hintKeys: ['puzzle.core_quiz.hint1', 'puzzle.core_quiz.hint2', 'puzzle.core_quiz.hint3'],
+      vars: { answerSummary: coreQuizSummary },
       position: { x: 7.5, y: 1.45, z: -26.5 },
       accent: '#facc15',
-      questions: isHard
-        ? [
-            {
-              prompt: 'Bus B starts at 41°C and rises +18°C/min. Temp after 2 min?',
-              options: ['59°C', '68°C', '77°C', '84°C'],
-              answerIndex: 2
-            },
-            {
-              prompt: 'Valid packet has EVEN sum AND first digit > last digit:',
-              options: ['2-5-1 (sum 8)', '4-2-4 (sum 10)', '1-4-2 (sum 7)'],
-              answerIndex: 0
-            },
-            {
-              prompt: 'Next pulse value in 3 → 6 → 5 → 10 → 9 → ?',
-              options: ['12', '18', '15', '17'],
-              answerIndex: 1
-            }
-          ]
-        : [
-            {
-              prompt: 'Which thermal bus is safest (coolest) to route power?',
-              options: ['Bus A (92°C)', 'Bus B (41°C)', 'Bus C (78°C)'],
-              answerIndex: 1
-            },
-            {
-              prompt: 'Valid packets must have an EVEN digit sum. Pick the valid packet:',
-              options: ['3-4-2 (9)', '2-5-1 (8)', '1-4-2 (7)'],
-              answerIndex: 1
-            },
-            {
-              prompt: 'Next pulse value in 2 → 4 → 8 → 16 → ?',
-              options: ['24', '28', '32', '64'],
-              answerIndex: 2
-            }
-          ]
+      questions: coreQuestions
     };
 
     puzzles.puzzle_core_console = {
@@ -468,12 +739,23 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.core_console.error',
       solvedKey: 'puzzle.core_console.solved',
       hintKeys: ['puzzle.core_console.hint1', 'puzzle.core_console.hint2', 'puzzle.core_console.hint3'],
+      vars: {},
       requires: ['puzzle_core_power', 'puzzle_core_timeline', 'puzzle_core_waveform', 'puzzle_core_quiz'],
       position: { x: 0, y: 1.45, z: -20.15 },
       accent: '#10b981'
     };
 
     // Room 4: Escape Airlock
+    const forwardSeals = [seals.intake, seals.labs, seals.core, seals.airlock];
+    const sealSol = isHard ? [...forwardSeals].reverse() : forwardSeals;
+    const sealRegistryLines = [
+      `1. Intake → ${sealLabel(seals.intake)}`,
+      `2. Labs → ${sealLabel(seals.labs)}`,
+      `3. Core → ${sealLabel(seals.core)}`,
+      `4. Airlock → ${sealLabel(seals.airlock)}`
+    ].join('\n');
+    const registryShort = `Intake ${sealGlyph(seals.intake)}, Labs ${sealGlyph(seals.labs)}, Core ${sealGlyph(seals.core)}, Airlock ${sealGlyph(seals.airlock)}`;
+
     clues.clue_airlock_manifest = {
       id: 'clue_airlock_manifest',
       roomId: 'airlock',
@@ -481,12 +763,13 @@ export function getScenario(difficulty = 'medium') {
       titleKey: 'clue.airlock_manifest.title',
       shortKey: 'clue.airlock_manifest.short',
       bodyKey: isHard ? 'clue.airlock_manifest.body.hard' : 'clue.airlock_manifest.body',
+      vars: { sealRegistryLines },
       position: { x: -7.65, y: 1.75, z: -36.0 },
       facing: 'east',
       accent: '#a78bfa',
       signLines: isHard
-        ? ['SEAL REGISTRY (REV!)', '4. Airlock ■', '3. Core    ●', '2. Labs    ◆', '1. Intake  ▲']
-        : ['SEAL REGISTRY', '1. Intake  ▲', '2. Labs    ◆', '3. Core    ●', '4. Airlock ■']
+        ? ['SEAL REGISTRY (REV!)', `4. Airlock ${sealGlyph(seals.airlock)}`, `3. Core    ${sealGlyph(seals.core)}`, `2. Labs    ${sealGlyph(seals.labs)}`, `1. Intake  ${sealGlyph(seals.intake)}`]
+        : ['SEAL REGISTRY', `1. Intake  ${sealGlyph(seals.intake)}`, `2. Labs    ${sealGlyph(seals.labs)}`, `3. Core    ${sealGlyph(seals.core)}`, `4. Airlock ${sealGlyph(seals.airlock)}`]
     };
 
     puzzles.puzzle_airlock_recall = {
@@ -499,10 +782,9 @@ export function getScenario(difficulty = 'medium') {
       errorKey: 'puzzle.airlock_recall.error',
       solvedKey: 'puzzle.airlock_recall.solved',
       hintKeys: ['puzzle.airlock_recall.hint1', 'puzzle.airlock_recall.hint2', 'puzzle.airlock_recall.hint3'],
+      vars: { registryShort, orderGlyphs: sealSol.map(sealGlyph).join(' ') },
       slotLabels: isHard ? ['Airlock', 'Core', 'Labs', 'Intake'] : ['Intake', 'Labs', 'Core', 'Airlock'],
-      solution: isHard
-        ? ['square', 'circle', 'diamond', 'triangle']
-        : ['triangle', 'diamond', 'circle', 'square'],
+      solution: sealSol,
       position: { x: 0, y: 1.45, z: -40.7 },
       accent: '#a78bfa'
     };
@@ -536,6 +818,8 @@ export function getScenario(difficulty = 'medium') {
   return {
     id: SCENARIO_ID,
     difficulty: diff.id,
+    seed: normalizedSeed,
+    seals,
     roomsOrder: [...diff.roomsOrder],
     leverWindowMs: diff.leverWindowMs,
     clues,
@@ -543,6 +827,8 @@ export function getScenario(difficulty = 'medium') {
     levers
   };
 }
+
+export const createSeededScenario = getScenario;
 
 export function getRoomObjectiveKey(roomId, difficulty = 'medium') {
   if (roomId === 'intake') return `room.intake.objective.${difficulty}`;
@@ -593,7 +879,6 @@ export function validatePathGrid(puzzle, grid) {
   }
   if (relayIdx >= 0 && !grid[relayIdx]) return false;
 
-  // BFS from start through active non-blocked cells
   const visited = new Set([startIdx]);
   const queue = [startIdx];
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -611,9 +896,7 @@ export function validatePathGrid(puzzle, grid) {
       queue.push(next);
     }
   }
-  if (!visited.has(endIdx)) return false;
-  if (relayIdx >= 0 && !visited.has(relayIdx)) return false;
-  return true;
+  return visited.has(endIdx) && (relayIdx < 0 || visited.has(relayIdx));
 }
 
 export function clampToRoom(roomId, x, z, radius = PLAYER_RADIUS) {
@@ -643,8 +926,8 @@ export function clampToRoom(roomId, x, z, radius = PLAYER_RADIUS) {
   return { x: Number(cx.toFixed(3)), z: Number(cz.toFixed(3)) };
 }
 
-export function getRoomInteractables(roomId, difficulty = 'medium') {
-  const sc = getScenario(difficulty);
+export function getRoomInteractables(roomId, difficulty = 'medium', seed = DEFAULT_SEED) {
+  const sc = getScenario(difficulty, seed);
   const items = [];
   for (const c of Object.values(sc.clues)) {
     if (c.roomId === roomId) items.push({ kind: 'clue', id: c.id, shortKey: c.shortKey, titleKey: c.titleKey, position: c.position, accent: c.accent });

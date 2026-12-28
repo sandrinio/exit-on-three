@@ -63,7 +63,7 @@ export function createPuzzleUI({ t, send, onFeedback }) {
   let latestState = null;
 
   function activeScenario() {
-    return getScenario(latestState?.difficulty || 'medium');
+    return getScenario(latestState?.difficulty || 'medium', latestState?.seed);
   }
 
   clueShareBtn.addEventListener('click', () => {
@@ -121,8 +121,8 @@ export function createPuzzleUI({ t, send, onFeedback }) {
     const def = activeScenario().clues[currentClueId];
     const st = latestState.clues[currentClueId];
     if (!def || !st) return;
-    clueTitle.textContent = t(def.titleKey);
-    clueBody.textContent = t(def.bodyKey);
+    clueTitle.textContent = t(def.titleKey, def.vars);
+    clueBody.textContent = t(def.bodyKey, def.vars);
     const meta = [];
     if (st.discoveredBy) meta.push(`Found by ${st.discoveredBy}`);
     if (st.shared) meta.push('Visible to all rooms');
@@ -146,7 +146,7 @@ export function createPuzzleUI({ t, send, onFeedback }) {
     for (let i = 0; i < maxTier; i++) {
       const div = document.createElement('div');
       div.className = 'hint-item';
-      div.textContent = `Hint ${i + 1}: ${t(def.hintKeys[i])}`;
+      div.textContent = `Hint ${i + 1}: ${t(def.hintKeys[i], def.vars)}`;
       hintList.appendChild(div);
     }
   }
@@ -158,8 +158,8 @@ export function createPuzzleUI({ t, send, onFeedback }) {
     const st = latestState.puzzles[currentPuzzleId];
     if (!def || !st) return;
 
-    puzzleTitle.textContent = t(def.titleKey);
-    puzzlePrompt.textContent = t(def.promptKey);
+    puzzleTitle.textContent = t(def.titleKey, def.vars);
+    puzzlePrompt.textContent = t(def.promptKey, def.vars);
 
     if (st.lastEditedBy) {
       puzzleCollab.classList.remove('hidden');
@@ -270,7 +270,7 @@ export function createPuzzleUI({ t, send, onFeedback }) {
       puzzleContent.appendChild(grid);
     } else if (def.type === 'sequence_order') {
       const order = Array.isArray(st.draft) ? [...st.draft] : [...def.initialOrder];
-      const eventMap = new Map(def.events.map((ev) => [ev.id, t(ev.labelKey)]));
+      const eventMap = new Map(def.events.map((ev) => [ev.id, t(ev.shortKey)]));
       const list = document.createElement('div');
       list.className = 'seq-list';
 
@@ -497,7 +497,7 @@ export function createPuzzleUI({ t, send, onFeedback }) {
 
         const body = document.createElement('div');
         body.className = 'drawer-item-body';
-        body.textContent = st.discovered || st.shared ? t(def.bodyKey) : 'Not inspected yet — explore your room to inspect.';
+        body.textContent = st.discovered || st.shared ? t(def.bodyKey, def.vars) : 'Not inspected yet — explore your room to inspect.';
         card.append(head, body);
         drawerClues.appendChild(card);
       }

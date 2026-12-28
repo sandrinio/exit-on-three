@@ -8,7 +8,9 @@
 </head>
 <body>
   <canvas id="scene" aria-label="Sector 8 3D Facility Viewport"></canvas>
-  <div id="crosshair" aria-hidden="true"></div>
+  <div id="crosshair" class="hidden" aria-hidden="true"></div>
+  <div id="lock-hint" class="lock-hint hidden" role="status">Click 3D view for mouse look · <kbd>Esc</kbd> for cursor</div>
+  <div id="conn-banner" class="conn-banner hidden" role="alert">Connection lost — reconnecting to server…</div>
 
   <!-- Live HUD -->
   <header id="hud-top" class="hud-bar hidden">
@@ -21,6 +23,7 @@
     <div class="hud-group">
       <span id="timer" class="pill mono" aria-label="Elapsed time">00:00</span>
       <button id="drawer-btn" class="btn-chip" type="button">Clues <kbd>Tab</kbd></button>
+      <button id="look-mode-btn" class="btn-chip" type="button" data-mode="follow" title="Switch between Mouse-Follow and Click-Drag camera">Look: Mouse</button>
       <button id="controls-btn" class="btn-chip" type="button">Keys</button>
       <button id="unstuck-btn" class="btn-chip" type="button" title="Snap back to room spawn">Unstuck <kbd>U</kbd></button>
       <button id="mute-btn" class="btn-chip" type="button" aria-pressed="false">SFX <kbd>M</kbd></button>
@@ -46,6 +49,36 @@
 
   <aside id="roster" class="hud-roster hidden" aria-label="Team roster"></aside>
 
+  <aside id="solo-bar" class="solo-bar hidden" aria-label="Solo Practice controls">
+    <span class="label-sm">Solo Practice</span>
+    <button id="solo-hop-btn" class="btn-chip hidden" type="button">Hop to Lab B</button>
+    <select id="solo-jump-select" class="solo-select" aria-label="Jump to room">
+      <option value="">Jump to room…</option>
+      <option value="intake">Room 1: Intake</option>
+      <option value="lab_a">Room 2: Lab A</option>
+      <option value="lab_b">Room 2: Lab B</option>
+      <option value="core">Room 3: Server Core</option>
+      <option value="airlock">Room 4: Airlock</option>
+    </select>
+  </aside>
+
+  <aside id="warmup-card" class="warmup-card hidden" aria-label="Controls warm-up">
+    <div class="warmup-head">
+      <span class="label-sm">Quick Warm-Up</span>
+      <button id="warmup-dismiss-btn" class="warmup-close" type="button" aria-label="Dismiss warm-up">✕</button>
+    </div>
+    <ul class="warmup-list">
+      <li id="wu-look"><span class="wu-check">○</span> <span id="wu-look-text">Click 3D view &amp; move mouse to look</span></li>
+      <li id="wu-move"><span class="wu-check">○</span> Walk with <kbd>WASD</kbd> / Arrows</li>
+      <li id="wu-ping"><span class="wu-check">○</span> Press <kbd>Q</kbd> (or Right-Click) to ping</li>
+    </ul>
+  </aside>
+
+  <div id="minimap-wrap" class="minimap-wrap hidden">
+    <canvas id="minimap" width="156" height="156" aria-label="Room minimap"></canvas>
+    <div id="minimap-label" class="minimap-label">Intake</div>
+  </div>
+
   <aside id="station-dock" class="hud-dock hidden" aria-label="Room stations">
     <div class="dock-title">Stations</div>
     <div id="station-list" class="dock-list"></div>
@@ -63,7 +96,7 @@
   <div id="controls-overlay" class="controls-overlay hidden" role="region" aria-label="Controls reference">
     <div class="controls-grid">
       <span><kbd>WASD</kbd> / Arrows</span><span>Move</span>
-      <span>Click + Drag</span><span>Look around</span>
+      <span id="controls-look-key">Move mouse</span><span>Look (or toggle Look: Drag)</span>
       <span><kbd>L</kbd></span><span>Toggle FPS mouse look</span>
       <span><kbd>E</kbd> or Click</span><span>Interact (&le; 3.6m)</span>
       <span><kbd>Q</kbd> or Right-Click</span><span>3D Ping (6s)</span>
@@ -93,6 +126,7 @@
             <input id="room-code-input" type="text" maxlength="10" placeholder="ROOM CODE" class="mono uppercase" aria-label="Room code">
             <button id="join-room-btn" class="btn-secondary" type="submit">Join</button>
           </form>
+          <button id="solo-practice-btn" class="btn-secondary solo-entry-btn" type="button">Solo Practice (1 Player)</button>
         </div>
         <p id="lobby-error" class="form-error" role="alert"></p>
       </div>
@@ -114,6 +148,15 @@
             <button type="button" class="diff-btn" data-diff="hard">Hard</button>
           </div>
           <p id="diff-summary" class="diff-summary muted"></p>
+        </div>
+
+        <div class="seed-box">
+          <label class="label-sm" for="seed-input">Puzzle Seed (optional — share to race the same layout)</label>
+          <div class="seed-row">
+            <input id="seed-input" type="text" maxlength="12" class="mono uppercase" placeholder="SEED">
+            <button id="apply-seed-btn" class="btn-chip" type="button">Apply</button>
+            <button id="random-seed-btn" class="btn-chip" type="button">Randomize</button>
+          </div>
         </div>
 
         <div id="lobby-player-list" class="lobby-players"></div>

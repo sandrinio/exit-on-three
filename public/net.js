@@ -89,9 +89,9 @@ export function createNetClient({ onMessage, onStatus }) {
     return false;
   }
 
-  function createRoom(nickname) {
+  function createRoom(nickname, soloMode = false) {
     manualClose = false;
-    lastJoin = { type: 'create_room', nickname };
+    lastJoin = { type: 'create_room', nickname, soloMode: Boolean(soloMode) };
     if (ws && ws.readyState === WebSocket.OPEN) {
       send(lastJoin);
     } else {

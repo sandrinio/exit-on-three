@@ -43,11 +43,21 @@ _No shipped sprints._
 
 - [[EPIC-003]] — status: Draft
 
+- [[EPIC-005]] — status: Draft
+
+- [[EPIC-006]] — status: Draft
+
+- [[EPIC-007]] — status: Draft
+
+- [[EPIC-009]] — status: Draft
+
 
 
 ## Shipped Epics
 
 
+- [[EPIC-004]] — status: Completed
 
-_No shipped epics._
+- [[EPIC-008]] — status: Completed
+
 

@@ -21,6 +21,33 @@ Every answered Q/A decision in the delivery corpus, newest first, with the archi
 - Rule: Hint reveals must be per-player; deduplicate team hint totals by (puzzleId, hintTier).
 - Rule: Switching tabs or muting must never count as AFK.
 
+### [[EPIC-004]] — Randomized Seeded Puzzles Every Round (2026-12-28)
+- Q: "Should the Lobby expose an optional Seed input so two different teams can race the exact same puzzle set, or… ([[EPIC-004]]) → Resolved — include an optional **Seed** input + Apply/Randomize controls in the Lobby for team races, and display the round seed in Debrief.
+
+### [[EPIC-005]] — Physical 3D Co-op Puzzles (2026-12-28)
+- Rule: All floor-tile overlap detection runs on the server from clamped player poses (client visuals only reflect server state).
+- Rule: Pair every color pulse with a distinct symbol glyph (● ▲ ◆ ■) for accessibility.
+- Rule: Zero external assets; render glowing pads and flashing monitors with procedural Three.js + canvas textures.
+
+### [[EPIC-006]] — Avatar Emotes & Live Station Presence (2026-12-28)
+- Rule: Keep emote sprites lightweight (cached canvas textures per emote ID, zero external assets).
+- Rule: Reuse existing rate-limit pattern from ping_3d in server.js.
+- Rule: Clear focus_station presence automatically on modal close, room transition, and socket disconnect.
+
+### [[EPIC-007]] — Second Adventure Scenario (*Abyssal-4: Deep Sea Station*) (2026-12-28)
+- Rule: server.js, world.js, puzzles.js, and app.js must resolve scenario data via registry.getScenarioModule(id).
+- Rule: Reuse existing puzzle primitives (keypad, toggle_matrix, path_grid, sequence_order, waveform_match, logic_quiz, symbol_recall, core_console).
+- Rule: Keep all player-facing copy in locales/en.json.
+
+### [[EPIC-008]] — Visual Polish, Minimap & First-Timer Onboarding (2026-12-28)
+- Q: "Should the **Solo Practice** button also allow skipping ahead to any room (`Intake` / `Labs` / `Core` / `Airlock`) for… ([[EPIC-008]]) → Resolved — include both **Hop Lab A ↔ Lab B** and solo-only **Jump to room** demo shortcuts (strictly rejected on normal multiplayer rooms).
+
+### [[EPIC-009]] — 10–18 Person Call Resilience & Multi-Language Switcher (2026-12-28)
+- Q: "Which languages should ship?" → Resolved — **English (`en`) and Russian (`ru`) only**.
+- Rule: Never treat document visibilitychange or audio mute as AFK.
+- Rule: Cross to Lab must be rejected server-side unless the target lab has 0 active (connected && !away) players.
+- Rule: Support only English (locales/en.json) and Russian (locales/ru.json); enforce 100% key parity in test/scenario.test.mjs.
+
 ## Unresolved conflicts
 
 _None._

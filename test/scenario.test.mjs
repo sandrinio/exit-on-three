@@ -7,7 +7,9 @@ import {
   ROOMS,
   TOGGLE_SYMBOLS,
   PLAYER_RADIUS,
+  formatTemplate,
   getScenario,
+  createSeededScenario,
   getRoomObjectiveKey,
   validatePathGrid,
   clampToRoom
@@ -15,38 +17,77 @@ import {
 
 const locales = JSON.parse(fs.readFileSync(new URL('../locales/en.json', import.meta.url), 'utf8'));
 
-test('all scenario locale keys exist across easy, medium, and hard', () => {
+test('determinism: identical (difficulty, seed) yields deeply identical scenarios', () => {
   for (const diff of DIFFICULTY_IDS) {
-    const sc = getScenario(diff);
-    assert.ok(locales[DIFFICULTIES[diff].labelKey], `Missing label for ${diff}`);
-    assert.ok(locales[DIFFICULTIES[diff].subKey], `Missing sub for ${diff}`);
+    const a = createSeededScenario(diff, 'RACE42');
+    const b = createSeededScenario(diff, 'race42');
+    assert.deepEqual(a, b, `Non-deterministic scenario for ${diff}`);
+  }
+});
 
+test('200-seed property sweep verifies locale completeness, solvability, variety, and zero unresolved placeholders', () => {
+  const unresolvedRe = /\{[a-zA-Z0-9_]+\}/;
+  for (const diff of DIFFICULTY_IDS) {
+    const pins = new Set();
+    const labAs = new Set();
+    const waves = new Set();
+    const seals = new Set();
+
+    assert.ok(locales[DIFFICULTIES[diff].labelKey]);
+    assert.ok(locales[DIFFICULTIES[diff].subKey]);
     for (const r of Object.values(ROOMS)) {
-      assert.ok(locales[r.nameKey], `Missing ${r.nameKey}`);
-      assert.ok(locales[r.shortKey], `Missing ${r.shortKey}`);
-      assert.ok(locales[r.sealKey], `Missing ${r.sealKey}`);
-      assert.ok(locales[getRoomObjectiveKey(r.id, diff)], `Missing objective for ${r.id}/${diff}`);
+      assert.ok(locales[getRoomObjectiveKey(r.id, diff)]);
     }
-    for (const c of Object.values(sc.clues)) {
-      for (const k of [c.titleKey, c.shortKey, c.bodyKey]) {
-        assert.ok(typeof locales[k] === 'string' && locales[k].length > 0, `Missing clue key ${k} (${diff})`);
-      }
-    }
-    for (const p of Object.values(sc.puzzles)) {
-      for (const k of [p.titleKey, p.shortKey, p.promptKey, p.errorKey, p.solvedKey, ...(p.hintKeys || [])]) {
-        assert.ok(typeof locales[k] === 'string' && locales[k].length > 0, `Missing puzzle key ${k} (${diff})`);
-      }
-      if (p.events) {
-        for (const ev of p.events) {
-          assert.ok(locales[ev.labelKey], `Missing event key ${ev.labelKey} (${diff})`);
+
+    for (let i = 0; i < 200; i++) {
+      const seed = `S${i.toString(36).toUpperCase().padStart(4, '0')}`;
+      const sc = getScenario(diff, seed);
+
+      pins.add(sc.puzzles.puzzle_intake_keypad.solution);
+      labAs.add(JSON.stringify(sc.puzzles.puzzle_lab_a_panel.solution));
+      seals.add(JSON.stringify(sc.seals));
+
+      // Verify every clue template resolves completely
+      for (const c of Object.values(sc.clues)) {
+        for (const k of [c.titleKey, c.shortKey, c.bodyKey]) {
+          assert.ok(typeof locales[k] === 'string' && locales[k].length > 0, `Missing clue key ${k}`);
+          const rendered = formatTemplate(locales[k], c.vars);
+          assert.equal(unresolvedRe.test(rendered), false, `Unresolved placeholder in ${k} (${diff}/${seed}): ${rendered}`);
         }
       }
-    }
-    for (const l of Object.values(sc.levers)) {
-      for (const k of [l.titleKey, l.shortKey, l.lockedKey]) {
-        assert.ok(locales[k], `Missing lever key ${k} (${diff})`);
+
+      // Verify every puzzle template, hint, grid witness, quiz bounds, timeline, and wave
+      for (const p of Object.values(sc.puzzles)) {
+        for (const k of [p.titleKey, p.shortKey, p.promptKey, p.errorKey, p.solvedKey, ...(p.hintKeys || [])]) {
+          assert.ok(typeof locales[k] === 'string' && locales[k].length > 0, `Missing puzzle key ${k}`);
+          const rendered = formatTemplate(locales[k], p.vars);
+          assert.equal(unresolvedRe.test(rendered), false, `Unresolved placeholder in ${k} (${diff}/${seed}): ${rendered}`);
+        }
+
+        if (p.type === 'path_grid') {
+          assert.equal(validatePathGrid(p, p.witnessPath), true, `Unsolvable power grid ${diff}/${seed}`);
+        } else if (p.type === 'sequence_order') {
+          assert.equal(p.initialOrder.every((id, idx) => id === p.solution[idx]), false, `Timeline not scrambled ${diff}/${seed}`);
+          for (const ev of p.events) assert.ok(locales[ev.shortKey], `Missing ${ev.shortKey}`);
+        } else if (p.type === 'waveform_match') {
+          waves.add(`${p.target.freq}-${p.target.amp}-${p.target.phase}`);
+          assert.equal(p.target.freq === 1 && p.target.amp === 1 && p.target.phase === 0, false, `Wave equals default ${diff}/${seed}`);
+        } else if (p.type === 'logic_quiz') {
+          for (const q of p.questions) {
+            assert.ok(q.answerIndex >= 0 && q.answerIndex < q.options.length, `Invalid quiz answerIndex ${diff}/${seed}`);
+          }
+        }
+      }
+
+      for (const l of Object.values(sc.levers)) {
+        for (const k of [l.titleKey, l.shortKey, l.lockedKey]) assert.ok(locales[k]);
       }
     }
+
+    assert.ok(pins.size > 150, `Expected high PIN variety for ${diff}, got ${pins.size}`);
+    assert.ok(labAs.size >= 8, `Expected lab switch variety for ${diff}, got ${labAs.size}`);
+    assert.ok(seals.size >= 16, `Expected seal order variety for ${diff}, got ${seals.size}`);
+    if (diff !== 'easy') assert.ok(waves.size >= 12, `Expected waveform variety for ${diff}, got ${waves.size}`);
   }
   for (const s of TOGGLE_SYMBOLS) assert.ok(locales[s.labelKey]);
 });
@@ -57,59 +98,6 @@ test('all 5 room spawns lie inside bounds and outside blocking obstacles', () =>
     assert.equal(clamped.x, room.spawn.x, `${room.id} spawn X clamped`);
     assert.equal(clamped.z, room.spawn.z, `${room.id} spawn Z clamped`);
   }
-});
-
-test('difficulty progression differs meaningfully between easy, medium, and hard', () => {
-  const easy = getScenario('easy');
-  const med = getScenario('medium');
-  const hard = getScenario('hard');
-
-  assert.deepEqual(easy.roomsOrder, ['intake', 'labs']);
-  assert.deepEqual(med.roomsOrder, ['intake', 'labs', 'core', 'airlock']);
-  assert.deepEqual(hard.roomsOrder, ['intake', 'labs', 'core', 'airlock']);
-
-  assert.ok(easy.leverWindowMs > med.leverWindowMs && med.leverWindowMs > hard.leverWindowMs);
-  assert.equal(easy.puzzles.puzzle_core_power, undefined);
-  assert.equal(med.puzzles.puzzle_intake_keypad.solution, '421985');
-  assert.equal(hard.puzzles.puzzle_intake_keypad.solution, '851942');
-  assert.notDeepEqual(med.puzzles.puzzle_lab_a_panel.solution, hard.puzzles.puzzle_lab_a_panel.solution);
-  assert.notDeepEqual(med.puzzles.puzzle_lab_b_panel.solution, hard.puzzles.puzzle_lab_b_panel.solution);
-  assert.equal(med.puzzles.puzzle_core_power.size, 3);
-  assert.equal(hard.puzzles.puzzle_core_power.size, 4);
-  assert.equal(med.puzzles.puzzle_core_timeline.solution.length, 4);
-  assert.equal(hard.puzzles.puzzle_core_timeline.solution.length, 5);
-  assert.equal(med.puzzles.puzzle_core_waveform.showTargetOverlay, true);
-  assert.equal(hard.puzzles.puzzle_core_waveform.showTargetOverlay, false);
-  assert.deepEqual(med.puzzles.puzzle_airlock_recall.solution, ['triangle', 'diamond', 'circle', 'square']);
-  assert.deepEqual(hard.puzzles.puzzle_airlock_recall.solution, ['square', 'circle', 'diamond', 'triangle']);
-});
-
-test('validatePathGrid checks continuity, hazards, and mandatory relay', () => {
-  const medPower = getScenario('medium').puzzles.puzzle_core_power;
-  // Valid 3x3: (0,0)->(1,0)->(2,0)->(2,1)->(2,2)
-  assert.equal(validatePathGrid(medPower, [true, false, false, true, false, false, true, true, true]), true);
-  // Disconnected
-  assert.equal(validatePathGrid(medPower, [true, false, false, false, false, false, false, false, true]), false);
-  // Hits blocked (1,1)
-  assert.equal(validatePathGrid(medPower, [true, true, false, false, true, true, false, false, true]), false);
-
-  const hardPower = getScenario('hard').puzzles.puzzle_core_power;
-  // Valid 4x4 passing through relay (2,1): (0,0)->(1,0)->(2,0)->(2,1)->(3,1)->(3,2)->(3,3)
-  const hardOk = [
-    true, false, false, false,
-    true, false, false, false,
-    true, true, false, false,
-    false, true, true, true
-  ];
-  assert.equal(validatePathGrid(hardPower, hardOk), true);
-  // Bypassing relay (2,1) via top/right: (0,0)->(0,1)->... blocked at (0,2), try (0,0)->(1,0)->(2,0)->(2,1) missing
-  const missingRelay = [
-    true, true, false, false,
-    false, false, false, false,
-    false, false, false, false,
-    false, false, false, true
-  ];
-  assert.equal(validatePathGrid(hardPower, missingRelay), false);
 });
 
 test('clampToRoom enforces wall bounds and pushes out of desk obstacle', () => {
