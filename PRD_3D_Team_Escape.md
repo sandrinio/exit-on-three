@@ -2,11 +2,11 @@
 
 | Field | Value |
 | :--- | :--- |
-| **Status** | Draft v1.1 |
+| **Status** | Draft v1.2 |
 | **Repository** | [sandrinio/exit-on-three](https://github.com/sandrinio/exit-on-three) |
 | **First adventure** | *Sector 8: Lockdown* |
 | **Audience** | Remote teams in any field, with mixed gaming experience |
-| **Team size** | Designed for 3–18 people in one shared game, with support for two players as well. |
+| **Team size** | 2–18 players in one shared game (designed for 3–18, tested down to 2) |
 | **Communication** | Usually Google Meet or Zoom, compatible with other calls |
 | **Target session** | 40–50 minutes including joining and the debrief |
 
@@ -35,12 +35,12 @@ The first adventure takes place in a sealed research facility. Every answer foll
 
 ## 3. Player experience
 
-- **Join.** Open the link alongside the call, choose a nickname and enter a shared lobby. Nameplates and pings use a name, symbol and color so 18 players can distinguish one another.
+- **Join.** Open the link alongside the call, create a room or join via `/r/<code>` (6-character Crockford base32 code), choose a nickname and enter a shared lobby. Nameplates and pings use a name, symbol and color so 18 players can distinguish one another.
 - **Learn.** Try moving, inspecting and pinging in the lobby at your own pace. Show the controls again on demand. Keep the game usable in a window beside the call.
-- **Start.** Proposed default — anyone can suggest starting. Show a ready check and start automatically when everyone present is ready and at least two people have joined. Others can join during play.
+- **Start.** Anyone can suggest starting via a shared ready check. Start automatically when everyone present is ready and at least two people have joined. Others can join during play. If a ready check stalls, show a prompt and temporarily mark unresponsive players away (with a one-click return) so one distracted teammate cannot stall the group.
 - **Explore.** Walk the rooms, inspect clues, share observations and work on any available puzzle. Show who is already at a station and what remains unresolved.
-- **Get help.** Anyone can request three progressive hints for a puzzle, from a subtle nudge to an explicit walkthrough. Reveal hints on demand so teammates can keep solving independently.
-- **Finish.** The game opens the exit and shows the shared result. Anyone can invite the team to a new round without erasing another player's active game.
+- **Get help.** Anyone can request three progressive hints for a puzzle, from a subtle nudge to an explicit walkthrough. Reveal hints **per player** on demand so teammates can keep solving independently. Debrief deduplicates hint counts by `(puzzleId, hintTier)`.
+- **Finish.** The game opens the exit and shows the shared result. Anyone can invite the team to a new round (creating a fresh round or lobby ready check without erasing another player's active debrief view).
 
 ## 4. Core gameplay and controls
 
@@ -48,17 +48,17 @@ The first adventure takes place in a sealed research facility. Every answer foll
 | Action | Default (Trackpad-Friendly) | Optional FPS Mode |
 | :--- | :--- | :--- |
 | **Move** | `W A S D` or Arrow keys | `W A S D` or Arrow keys |
-| **Look** | Click + Drag on canvas | Toggle Pointer Lock with `[L]` |
-| **Interact** | `[E]` or Left-Click within range (`<= 3.5m`) | `[E]` or Left-Click at crosshair |
-| **3D Ping** | `[Q]` or Right-Click | `[Q]` or Right-Click |
+| **Look** | Click + Drag on canvas (`>= 6px` drag threshold, pitch clamped) | Toggle Pointer Lock with `[L]` |
+| **Interact** | `[E]` or Left-Click (`< 6px` movement) within range (`<= 3.5m`) | `[E]` or Left-Click at crosshair |
+| **3D Ping** | `[Q]` or Right-Click (`contextmenu` suppressed) | `[Q]` or Right-Click |
 | **Shared Clue Drawer** | `[Tab]` | `[Tab]` |
 | **Unstuck Snap-Back** | `[U]` *(returns to current room spawn)* | `[U]` |
 | **Mute SFX** | `[M]` or top-bar icon | `[M]` or top-bar icon |
 
 ### Core Interactive Systems
 1. **Interactive objects**
-   - **Terminals and keypads** open 2D `<dialog>` modals for entering 4–6 digit PINs, passphrases, or toggle-switch matrices.
-   - **Levers and switches** animate and display a labeled on/off indicator with sound.
+   - **Terminals and keypads** open native `<dialog>` modals for entering language-neutral 4–6 digit PINs, symbol sequences, or toggle-switch matrices. When multiple players open the same station, draft inputs **live-sync collaboratively** with color/symbol attribution so teammates never silently overwrite each other.
+   - **Levers and switches** animate and display a labeled on/off indicator with sound. Synchronized levers use an **8-second latched arming window** with a visible countdown so trackpad users and distributed teams do not need to hold a key continuously.
    - **Floor plates** detect avatars and show the activation state with a lit ring and a sound cue.
    - **Whiteboards, logs and documents** open a high-contrast, scalable HTML view. Save discoveries to the Clue Drawer using the room's visibility rules.
    - **Blast doors** open when the server confirms all prerequisites. Show each remaining lock with a symbol and text.
@@ -98,10 +98,10 @@ flowchart TD
 
 | Room | Target | What the team does | How participation scales |
 | :--- | :--- | :--- | :--- |
-| **1. Intake** | 5–8 min | Match badges to a visitor board, order them using a clock and enter the resulting code. An illustrated example teaches the rule. | Start with three evidence items. For larger groups distribute the evidence across more desks so several people can search, compare and verify at once. |
-| **2. Observation labs** | 10–12 min | Each side of a glass wall sees the pattern needed by the other side. Exchange observations, then hold one lever in each lab to reunite. | Three players split 2+1, five split 3+2 and eighteen split 9+9. A single person can complete either side. Larger wings can compare multiple matching panels in parallel. |
-| **3. The core** | 15 min | Connect a continuous path, sequence illustrated events, match a waveform to a visual example and reproduce a symbol pattern on floor tiles. Each station contributes one part of the exit key. | Each station can be solved independently. Tiles latch when stepped on. Small teams can move together from station to station. For larger teams, divide stations into independently usable sections with visible progress. |
-| **4. Airlock** | 5–8 min | Recall a symbol from each room, then activate the exit together. A visible countdown lets the team coordinate silently. | Proposed mechanic — give each active player a personal ready control in the browser. When all are ready for two seconds the exit opens. No queue for physical switches. |
+| **1. Intake** | 5–8 min | Match badges to a visitor board, order them using a clock and enter the resulting code. An illustrated example teaches the rule. | Room geometry stays static with parallel-accessible evidence desks so several people can search, compare and verify at once regardless of team size. |
+| **2. Observation labs** | 10–12 min | Each side of a glass wall sees the pattern needed by the other side. Exchange observations, solve each wing's override panel, then arm both glass-side levers within the **8-second latched window** to reunite. | Three players split 2+1, five split 3+2 and eighteen split 9+9. A single person can complete either side. Static geometry supports parallel inspection panels for larger wings. |
+| **3. The core** | 15 min | Connect a continuous path, sequence illustrated events, match a waveform to a visual example and reproduce a symbol pattern on latching floor tiles, then combine all four outputs at the **Central Core Console** (4-slot unlock + final confirm). Each station contributes one part of the exit key. | Each station can be solved independently. Tiles latch when stepped on. Small teams can move together from station to station. For larger teams, stations offer independently usable parallel sections with live-synced progress. |
+| **4. Airlock** | 5–8 min | Recall a symbol from each room (all guaranteed visible in the merged Clue Drawer, including for late joiners), then activate the exit together. A visible countdown lets the team coordinate silently. | Each active player gets a personal ready control in the browser; when all active players are ready for 2 seconds the exit opens (no queue for physical switches). Unresponsive players trigger an AFK fallback prompt so they are temporarily marked away with one-click return. |
 
 ### Playtest examples
 
@@ -117,44 +117,46 @@ Show total time, room splits, hints used and collective discoveries. Offer **Pla
 
 ## 6. Technical architecture
 
-Use a self-hosted Node.js and Three.js application with a zero-build frontend. The stack follows the design of *ZAMD: Wastelands*. The game runs independently.
+Use a self-hosted Node.js and Three.js application with a zero-build frontend. The game runs independently with zero external runtime dependencies.
 
 - **Runtime:** Node.js (ES Modules, `"type": "module"`).
 - **Backend Dependencies:** `express` (`^4.21.x`), `ws` (`^8.18.x`).
-- **Frontend Dependencies:** Vendored `three.module.js` (r170) — **zero bundler, zero npm frontend build, zero external CDNs**.
-- **UI Layer:** Native HTML `<dialog>` modals for Lobby, Clues, Keypads, Clue Drawer, and Debrief; clean dark-mode CSS.
-- **Audio:** Zero-asset procedural WebAudio synthesizer (footstep taps, chime on new clue, lock click/error buzz, door hydraulic slide, ping blip, airlock finale chord).
+- **Frontend Dependencies:** Vendored Three.js r170 (`public/vendor/three.module.js`, self-contained in r170) — **zero bundler, zero npm frontend build, zero external CDNs**. Do not duplicate `three` as a runtime dependency in `package.json`.
+- **UI Layer:** Native HTML `<dialog>` modals for Lobby, Clues, Keypads, Toggle Matrices, Clue Drawer, and Debrief; clean dark-mode CSS.
+- **Audio:** Zero-asset procedural WebAudio synthesizer (footstep taps, chime on new clue, lock click/error buzz, door hydraulic slide, ping blip, lever latch tick, airlock finale chord).
 - **Deployment:** Single process, single port (`PORT`, default `3000`); runs via `node server.js` or a minimal `Dockerfile`, placed behind Nginx/Caddy for `HTTPS` / `WSS` (`wss://`) when hosted publicly.
 
 ### Networking & State Ownership
-The server owns game progression and validates puzzle actions.
-- **Server-Owned State (`room.state`):** Active phase (`lobby | playing | escaped`), ready checks, active attendance, start/pause timestamps, per-room splits, clue IDs and visibility, puzzle states & solved flags, door states, active pressure-plate occupancy, station notes, hints used and team totals.
-- **Player Transform Relay (15–20 Hz):** Clients send `{ type: 'pose', x, y, z, yaw, roomId }`; server relays batched snapshots to peers with basic bounds/backpressure dropping (`ws.bufferedAmount` guard). Clients linearly interpolate remote avatars for smooth movement.
-- **Reconnect Token:** Server issues a random UUID token stored in `localStorage`. On refresh or brief Wi-Fi drop, reconnecting with that token restores the player's nickname, symbol, color, wing and last safe position.
-- **Application Heartbeat:** `ping/pong` sweep every second to prune dead sockets cleanly and trigger dynamic `N`-player plate recalculation.
+The server owns game progression and validates puzzle actions, room boundaries, and wing ownership.
+- **Server-Owned State (`room.state`):** Active phase (`lobby | playing | escaped`), ready checks, active attendance, start/pause timestamps, per-room splits, clue IDs and wing visibility, live-synced collaborative puzzle drafts, puzzle solved flags, door states, lever arming timers, latching-tile states, station notes, deduplicated hints used `(puzzleId, hintTier)`, and team totals.
+- **Player Transform Relay (15–20 Hz):** Clients send `{ type: 'pose', x, y, z, yaw }`; server clamps coordinates to the player's current room/wing AABB bounds and relays batched snapshots to peers with backpressure dropping (`ws.bufferedAmount` guard). Clients linearly interpolate remote avatars (pass-through, no player-on-player collision).
+- **Reconnect Token:** Server issues a random UUID token stored in `localStorage` (with a `?session=<id>` `sessionStorage` override for multi-tab local testing). On refresh or brief Wi-Fi drop, reconnecting with that token restores the player's nickname, symbol, color, wing and last safe position without duplicating attendance.
+- **Application Heartbeat & Room Hygiene:** WebSocket protocol-level `ws.ping()` / `pong` frames (background-tab safe; 10s interval / 15s timeout) trigger a 5-second reconnect grace period before pruning dead sockets and recalculating ready-check/airlock attendance. Rate-limit pings and notes per player, and evict idle rooms via TTL cleanup.
 - **No Database:** Entire state lives in memory (`Map<roomCode, Room>`). Restarting the server resets cleanly.
 
 ### Proposed Repository Layout
 ```text
 exit-on-three/
-├── package.json              # express, ws, three (ESM, zero build step)
+├── package.json              # express, ws (ESM, zero build step)
 ├── Dockerfile                # Minimal single-port deploy image
-├── server.js                 # Express static server + WS room hub + authoritative puzzle engine
+├── server.js                 # Express static server + /r/<code> route + WS hub + authoritative puzzle engine
+├── locales/
+│   └── en.json               # Player-facing copy referenced by key from scenario files
 ├── scenarios/
-│   └── sector8.js            # Data-driven 4-room layout, clues, locks, hints, and validation rules
+│   └── sector8.js            # Data-driven room layout, AABBs, clues, locks, hints, and validation rules
 ├── public/
 │   ├── index.html            # Three.js canvas stage, HUD, native <dialog> modals
 │   ├── style.css             # Dark-mode Mission Control UI, HUD, clue cards
 │   ├── app.js                # Entrypoint, Lobby, HUD, controls (trackpad-drag + optional pointer lock)
 │   ├── world.js              # Procedural Three.js room builder, glass walls, <canvas> textures, avatars, pings
-│   ├── puzzles.js            # Reusable modal renderers for PINs, passphrases, toggles, dials, log viewer
+│   ├── puzzles.js            # Reusable modal renderers for PINs, toggles, clues, notes
 │   ├── net.js                # WebSocket client, reconnect token, pose interpolation
 │   ├── audio.js              # Procedural WebAudio SFX synthesizer
 │   └── vendor/
-│       └── three.module.js   # Vendored Three.js r170 ES module
+│       └── three.module.js   # Vendored Three.js r170 ES module (self-contained)
 └── test/
-    ├── scenario.test.mjs     # Solvability, reachability, and clue-graph integrity checks
-    └── server-sync.test.mjs  # State machine, plate scaling, disconnect, and reconnect tests
+    ├── scenario.test.mjs     # Locale key coverage, solvability, reachability, and AABB checks
+    └── server-sync.test.mjs  # State machine, N=2..18 splits, wing authority, levers, disconnect/reconnect tests
 ```
 
 ---
@@ -165,8 +167,8 @@ exit-on-three/
 | :--- | :--- |
 | **Performance** | Target **30–60 FPS** on integrated-GPU work laptops (MacBook Air/Pro, corporate Windows laptops). Cap `devicePixelRatio` at `1.5`, use simple matte/emissive materials (`MeshStandardMaterial` / `MeshLambertMaterial`), bake signage onto small `<canvas>` textures (`256×256`–`1024×512`), avoid expensive real-time shadow maps across many point lights. |
 | **Collision & Stuck Prevention** | Simple server-and-client-shared 2D AABB collision list generated from the same `scenarios/sector8.js` geometry definitions. Provide `[U]` Unstuck snap-back to the current room's safe spawn point. |
-| **Attendance** | Allow up to 18 players. Admit late arrivals to the smaller lab. After a 5-second disconnect grace period, recalculate attendance. Offer a visible step-away control and a return action. If a lab empties, allow a teammate to cross. If fewer than two remain, pause until someone returns. |
-| **Recovery** | Restore solved puzzles and notes after reconnect. Reassign a returning player if their former wing is full. Mark a reconnecting player as present only once. Cancel a pending synchronized activation when its participants change and show who is ready. |
+| **Attendance** | Allow up to 18 players. Admit late arrivals to the smaller lab. After a 5-second disconnect grace period (after protocol ping timeout), recalculate attendance. Offer a visible step-away control and a return action. If a lab empties, provide a temporary HUD button to cross to the empty lab. If fewer than two remain, pause until someone returns. |
+| **Recovery** | Restore solved puzzles and notes after reconnect. Reassign a returning player only if their former wing exceeds the balance threshold (`ceil(N/2)`). Mark a reconnecting player as present only once. Cancel a pending synchronized activation when its participants change and show who is ready. |
 | **Call compatibility** | Test on a work laptop with a live Meet or Zoom call running. Verify windowed controls, legibility, frame rate, muted play and recovery after switching tabs. The game must never request camera or microphone access. |
 | **Automated verification** | Run `node --test test/*.test.mjs` for solutions, reachable clues, visibility, idempotent submissions and scaling at every size from 2 through 18. Test a 19th join, odd splits, an empty wing, late arrivals, step-away and reconnect during the finale. |
 | **Privacy** | Use a room invite or code. Keep nicknames and notes in session memory and the reconnect token in the browser. The game does not collect meeting audio, video or participant lists. |
@@ -177,9 +179,9 @@ exit-on-three/
 
 | Milestone | Scope | Exit criteria |
 | :--- | :--- | :--- |
-| **M1 — First playtest** | Lobby, browser controls, synced avatars, pings, clue sharing, Intake and a short split-lab puzzle. | Simulate 2–18 clients. Run small and large group playtests on one call. Verify that a first-time player can contribute without a spoken tutorial and a muted player can relay a clue across the glass. |
-| **M2 — Parallel play** | Complete both labs and the core, station notes, progress board, attendance changes and reconnect. | Verify Rooms 1–3 at every supported size. Observe whether 3, 4, 5 and 18 players can stay involved without private calls or specialist knowledge. |
-| **M3 — Full adventure** | Airlock, progressive hints, debrief, audio, deployment and performance tuning. | Run complete sessions with mixed gaming backgrounds on Meet and Zoom, including an 18-person session on one call. Check the 40–50 minute target, laptop performance, participation and recovery from interruptions. |
+| **M1 — First playtest** | Lobby, browser controls, synced avatars, pings, clue sharing, station notes, basic token reconnect, Intake and the split-lab puzzle (with 8s latched levers) + M1 Debrief. | Simulate 2–18 clients. Run small and large group playtests on one call (and 2-player browser E2E). Verify that a first-time player can contribute without a spoken tutorial, a muted player can relay a clue across the glass, and a browser refresh restores the player cleanly. |
+| **M2 — Parallel play** | Room 2 parallel panels, complete Room 3 (The Core: 4 stations + Central Core Console), live-synced station progress board, attendance changes (late arrivals, step-away, empty-wing cross button). | Verify Rooms 1–3 at every supported size. Observe whether 3, 4, 5 and 18 players can stay involved without private calls or specialist knowledge. |
+| **M3 — Full adventure** | Room 4 (Airlock recall + 2s personal ready + AFK fallback), per-player progressive hints, full debrief + Play Again without clobbering active views, audio polish, deployment (`Dockerfile`) and 18-player performance tuning. | Run complete sessions with mixed gaming backgrounds on Meet and Zoom, including an 18-person session on one call. Check the 40–50 minute target, laptop performance, participation and recovery from interruptions. |
 
 Automated clients can verify synchronization and puzzle reachability. Real teams must assess whether everyone can follow the conversation and make meaningful contributions.
 
@@ -188,4 +190,4 @@ Automated clients can verify synchronization and puzzle reachability. Real teams
 - **License.** Choose a license for the project.
 - **Hosting.** Decide whether to provide a public playable instance alongside self-hosting.
 - **Localization.** Choose launch languages and test translated puzzles with native speakers.
-- **Attendance.** Test a proposed fallback for an unresponsive player. Show a visible prompt during a stalled ready check, then temporarily mark unanswered players away. Keep the return action available. Switching tabs or muting alone must never count as leaving.
+- **AFK timeout duration.** Tune the exact timeout duration (e.g., 30s vs. 60s) for automatically marking unresponsive players away during stalled ready checks and the Airlock finale, based on live playtests. Switching tabs or muting alone must never count as leaving.

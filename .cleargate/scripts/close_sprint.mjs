@@ -1,0 +1,2358 @@
+#!/usr/bin/env node
+/**
+ * close_sprint.mjs — Eight-step sprint close pipeline
+ *
+ * Usage: node close_sprint.mjs <sprint-id> [--assume-ack] [--keep-branch]
+ *        node close_sprint.mjs <sprint-id> --report-body-stdin   (STORY-014-10)
+ *
+ * Steps (STORY-066-17: the read-only checks run before any writer):
+ *   1.   Load and validate state.json via validateState
+ *   2.   Refuse if any story state is not in TERMINAL_STATES (exit non-zero, list offenders)
+ *   2.7  No leftover managed worktrees (read-only; runs before the state migration is written),
+ *        no interrupted merge and no post-merge test still due (CR-156)
+ *   2.75 With gate-checks.json qa.test_scopes set: the sprint branch HEAD has a passing wave-suite.jsonl row
+ *        (run_wave_suite.mjs), else one close run; a failing row refuses (the one pre-check that writes)
+ *   2.8  sprint/S-NN is merged to main or merges cleanly, and the checkout that will receive
+ *        the merge has no tracked changes (read-only; lib/sprint-finish.mjs planFinish)
+ *   2.5  v2.1 report validation (fast lane); a missing report is deferred in the no-flag pass
+ *   2.6d/2.6c/2.6/2.6b  writers, then judges (BUG-077); 2.9 deferred verification
+ *   3.   Invoke prefill_report.mjs on all agent reports
+ *   3.5  Build curated Reporter context bundle via prep_reporter_context.mjs
+ *   3.6  Write .doc-refresh-checklist.md once via prep_doc_refresh.mjs (non-fatal)
+ *   4.   Orchestrator spawns Reporter separately (script validates preconditions only)
+ *   5.   On Reporter success + user ack (--assume-ack): flip sprint_status -> "Completed", write the
+ *        report's status, verdict stamp and close evidence (CR-156), clear .active
+ *   6.   Invoke suggest_improvements.mjs unconditionally (6.5–6.7 fold into it)
+ *   7.   Auto-push per-artifact status updates to MCP (7.4 push, 7.5 wiki ingest; non-fatal)
+ *   7.8  Finish: commit only the paths close wrote (BUG-140: the in-memory list, mirrored to
+ *        <sprint dir>/.close-written for the no-flag pass), merge sprint/S-NN into main (in the checkout
+ *        that has main, else a temporary worktree), verify, delete or keep the branch
+ *        (--keep-branch / sprint_close.keep_branch; lib/sprint-finish.mjs runFinish)
+ *   8.   Verbose post-close handoff list (7 items)
+ *
+ * Report filename: SPRINT-<#>_REPORT.md for new sprints (SPRINT-18+).
+ *   Backwards-compat: if SPRINT-<#>_REPORT.md is absent but REPORT.md exists (legacy
+ *   SPRINT-01..17), fall back to REPORT.md for read operations. New writes always
+ *   use SPRINT-<#>_REPORT.md when the sprint-id carries a numeric portion.
+ *   If the sprint-id has no numeric portion (e.g. SPRINT-TEST), plain REPORT.md is used.
+ *
+ * Stdin fallback (STORY-014-10): when `--report-body-stdin` is passed, the script
+ * reads the full SPRINT-<#>_REPORT.md body from stdin and writes it atomically in lieu of
+ * waiting for a Reporter-produced file. Replaces the Step-4 gate; implies ack.
+ * Refuses empty stdin or pre-existing report file.
+ *
+ * The sprint plan is archived by Step 2.6c's parent rollup (BUG-078), not by hand.
+ *
+ * Reuse: TERMINAL_STATES, VALID_STATES from constants.mjs
+ *        validateState from validate_state.mjs
+ *        atomicWrite pattern from update_state.mjs
+ *
+ * Test seams (CR-022 M1):
+ *   CLEARGATE_SKIP_LIFECYCLE_CHECK=1  — skip Step 2.6 lifecycle reconciliation AND Step 2.6b
+ *                                       cross-sprint orphan drift check entirely (test
+ *                                       environments where the CLI binary is present but
+ *                                       real git history would produce drift false-positives).
+ *   CLEARGATE_SKIP_WORKTREE_CHECK=1   — skip Step 2.7 entirely (test environments that cannot
+ *                                       run git worktree list from a real git root).
+ *   CLEARGATE_FORCE_WORKTREE_PATHS=p1,p2 — comma-separated fake worktree paths injected into
+ *                                          Step 2.7 instead of running git worktree list.
+ *                                          Used to exercise the block / advisory paths
+ *                                          without a real worktree under .worktrees/.
+ *   CLEARGATE_SKIP_WAVE_SUITE_CHECK=1 — skip Step 2.75 entirely (test environments).
+ *   CLEARGATE_SKIP_MERGE_CHECK=1     — skip Step 2.8 and Step 7.8 entirely (test environments where
+ *                                      git refs are absent or merge state is irrelevant).
+ *   CLEARGATE_FORCE_MERGE_STATUS=merged|unmerged — inject the Step 2.8 verdict without running git;
+ *                                                  Step 7.8 is skipped.
+ *   CLEARGATE_REPO_ROOT=<path>       — override REPO_ROOT (Step 2.8/7.8 git, delivery paths, .active).
+ *   CLEARGATE_SKIP_DOC_REFRESH=1     — skip Step 3.6 (STORY-066-17).
+ *   Step 5's .active clear and Step 7.8 act only when the sprint dir is
+ *   <REPO_ROOT>/.cleargate/sprint-runs/<id>: a CLEARGATE_SPRINT_DIR elsewhere never commits,
+ *   merges or clears .active in REPO_ROOT.
+ *   CLEARGATE_SKIP_SPRINT_TRENDS=1   — skip Step 6.5 entirely (test environments).
+ *   CLEARGATE_SKIP_SKILL_CANDIDATES=1 — skip Step 6.6 entirely (test environments).
+ *   CLEARGATE_SKIP_FLASHCARD_CLEANUP=1 — skip Step 6.7 entirely (test environments).
+ *   CLEARGATE_SPRINT_RUNS_DIR=<path> — override .cleargate/sprint-runs/ root for
+ *                                      sibling-sprint counting in sprint_trends.mjs.
+ *   CLEARGATE_FLASHCARD_PATH=<path>  — override .cleargate/FLASHCARD.md path for the Gate 4
+ *                                      Flashcards block and the --flashcard-cleanup scan in
+ *                                      suggest_improvements.mjs.
+ *   CLEARGATE_FLASHCARD_BUDGET=<N>   — active-card budget above which Gate 4 lists the oldest
+ *                                      unreviewed cards (default 400; CR-146).
+ *   CLEARGATE_FLASHCARD_REVIEW_MAX=<M> — how many cards that list holds (default 25).
+ *   CLEARGATE_SKIP_BUNDLE_CHECK=1    — skip Step 3.5 bundle generation + size check entirely
+ *                                      (CR-036 test seam; analogous to CLEARGATE_SKIP_MERGE_CHECK).
+ *                                      Never use in production — Step 3.5 is fatal in production.
+ *   CLEARGATE_SKIP_DEFERRED_VERIFY_CHECK=1 — skip Step 2.9 entirely (test environments where
+ *                                            deferred-verification state is irrelevant; mirrors
+ *                                            CLEARGATE_SKIP_WORKTREE_CHECK).
+ *   CLEARGATE_FORCE_DEFERRED_VERIFY=<json> — inject a JSON map of deferred-verify state without
+ *                                            reading real story files or result artifacts (mirrors
+ *                                            CLEARGATE_FORCE_WORKTREE_PATHS). Shape:
+ *                                            { "<STORY-ID>": { declared:[{command,blocks}],
+ *                                              result:"green"|"red"|"unrun"|null } }
+ *                                            Used to exercise FAIL/PASS/no-op paths in the node:test.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
+import { TERMINAL_STATES } from './constants.mjs';
+import { validateState } from './validate_state.mjs';
+import { migrateStateToV3 } from './_migrate-schema-v3.mjs';
+import { reportFilename } from './lib/report-filename.mjs';
+import { locateFrontmatterFence } from './assert_story_files.mjs';
+import { setFrontmatterKeys } from './lib/frontmatter-keys.mjs';
+import { appendEvent, readEvents, fold as foldEvents } from './state-events.mjs';
+import { planFinish, runFinish, snapshotDirty, changedPaths, sprintRecordPaths } from './lib/sprint-finish.mjs';
+import { localCliDist, probePathCli, resolveCliBin as resolveCliDist } from './lib/repo-root.mjs';
+import { closeWaveCheck } from './run_wave_suite.mjs';
+import { reviewBlock, flashcardPaths } from './lib/flashcard-review.mjs';
+import { findItemFile } from './lib/proof.mjs';
+import { judgeItem, updateReport, insideGit, FIRST_CLOSE } from './prefill_report.mjs';
+import { extractWorkItemIds } from './lib/work-item-id.mjs';
+
+/**
+ * Migrate a v1 state.json to v2 by injecting lane fields with defaults.
+ * Inlined from update_state.mjs:migrateV1ToV2 to avoid triggering that
+ * script's CLI main() on import (update_state.mjs has no module guard).
+ * @param {object} state - Parsed v1 state object
+ * @returns {object} - The mutated (now v2) state object
+ */
+function migrateV1ToV2(state) {
+  state.schema_version = 2;
+  const storyIds = Object.keys(state.stories || {});
+  for (const id of storyIds) {
+    const story = state.stories[id];
+    if (story.lane == null) story.lane = 'standard';
+    if (story.lane_assigned_by == null) story.lane_assigned_by = 'migration-default';
+    if (story.lane_demoted_at === undefined) story.lane_demoted_at = null;
+    if (story.lane_demotion_reason === undefined) story.lane_demotion_reason = null;
+  }
+  return state;
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.CLEARGATE_REPO_ROOT
+  ? path.resolve(process.env.CLEARGATE_REPO_ROOT)
+  : path.resolve(__dirname, '..', '..');
+const SCRIPTS_DIR = __dirname;
+
+/**
+ * CR-107: dependency-free line-scan reader for a boolean `<block>.<key>` in
+ * <repoRoot>/.cleargate/config.yml (`vcs.sprint_pr`, `sprint_close.keep_branch`). No YAML parser — close_sprint.mjs
+ * imports none today, and js-yaml lives only in the meta-repo root
+ * node_modules/, which does not exist inside a worktree and does not exist
+ * in a target install. Precedent: pre_gate_common.sh:193 read_provision_config
+ * (awk, "keeps it dependency-light and avoids a full YAML parse").
+ * An absent block, or an absent key, means `false`.
+ * @param {string} repoRoot
+ * @param {string} block  top-level block name, e.g. `vcs`
+ * @param {string} key
+ * @returns {boolean}
+ */
+function readConfigFlag(repoRoot, block, key) {
+  const configPath = path.join(repoRoot, '.cleargate', 'config.yml');
+  let text;
+  try {
+    text = fs.readFileSync(configPath, 'utf8');
+  } catch {
+    return false;
+  }
+  // block and key are identifier literals from this file: no regex escaping needed.
+  const headerRe = new RegExp(`^(\\s*)${block}:\\s*$`);
+  const kvRe = new RegExp(`^\\s*${key}:\\s*(\\S+)`);
+  let inBlock = false;
+  let blockIndent = 0;
+  for (const line of text.split('\n')) {
+    const header = headerRe.exec(line);
+    if (header) {
+      inBlock = true;
+      blockIndent = header[1].length;
+      continue;
+    }
+    if (!inBlock) continue;
+    if (line.trim() === '') continue;
+    const indentMatch = /^(\s*)/.exec(line);
+    const indent = indentMatch ? indentMatch[1].length : 0;
+    if (indent <= blockIndent) {
+      inBlock = false;
+      continue;
+    }
+    const kv = kvRe.exec(line);
+    if (kv) return kv[1].trim() === 'true';
+  }
+  return false;
+}
+
+/**
+ * CR-107: true if a `gh` binary resolves on PATH. Used as a fail-CLOSED
+ * presence gate for `vcs.sprint_pr: true` — the binary is never invoked for
+ * real work by anything in this file; merge/squash detection below is pure
+ * git plumbing.
+ * @returns {boolean}
+ */
+function isGhOnPath() {
+  try {
+    execSync('command -v gh', { stdio: 'ignore', env: process.env });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * CR-107: true if an `origin` remote is configured in repoRoot.
+ * @param {string} repoRoot
+ * @returns {boolean}
+ */
+function hasOriginRemote(repoRoot) {
+  try {
+    execSync('git remote get-url origin', { stdio: 'ignore', cwd: repoRoot, env: process.env });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * CR-107 F2a: real squash/rebase-merge detection — a genuine probe, not a
+ * hardcoded string. Builds a throwaway commit carrying the sprint branch's
+ * tip TREE on top of the merge-base, then asks `git cherry` whether that
+ * diff is already reachable from mainRef (`git cherry` prefixes an
+ * already-applied patch with `-`). Stays silent (false) on a never-merged
+ * sprint — validated against both a real squash-merge fixture and a
+ * never-merged negative control.
+ * @param {string} sprintBranch
+ * @param {string} mainRef
+ * @param {string} repoRoot
+ * @returns {boolean}
+ */
+function isSquashMerged(sprintBranch, mainRef, repoRoot) {
+  try {
+    const mergeBase = execSync(
+      `git merge-base ${mainRef} ${sprintBranch}`,
+      { encoding: 'utf8', cwd: repoRoot, env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    const sprintTree = execSync(
+      `git rev-parse ${sprintBranch}^{tree}`,
+      { encoding: 'utf8', cwd: repoRoot, env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    const probe = execSync(
+      `git commit-tree ${sprintTree} -p ${mergeBase} -m probe`,
+      { encoding: 'utf8', cwd: repoRoot, env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    const cherryOut = execSync(
+      `git cherry ${mainRef} ${probe}`,
+      { encoding: 'utf8', cwd: repoRoot, env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    return cherryOut.split('\n').some((line) => line.trim().startsWith('-'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * BUG-076 / BUG-114: resolve the built CLI, wherever it actually lives.
+ *
+ * Three layouts, in this order:
+ *   1. <root>/cleargate-cli/dist/          — the ClearGate meta-repo (dogfood)
+ *   2. <root>/node_modules/cleargate/dist/ — cleargate installed in the target repo
+ *   3. the dist behind the first `cleargate` on PATH — a global install
+ *      (`npm i -g cleargate` links <prefix>/bin/cleargate to
+ *      <prefix>/lib/node_modules/cleargate/dist/cli.js).
+ * Hard-coding layout 1 (BUG-076), then layouts 1–2 (BUG-114), left Gate-4 close
+ * unreachable for the users the framework ships to.
+ */
+
+/**
+ * BUG-076 / BUG-114: resolve the built CLI, wherever it actually lives (lib/repo-root.mjs, CR-145).
+ *
+ * Three layouts, in this order:
+ *   1. <root>/cleargate-cli/dist/          — the ClearGate meta-repo (dogfood)
+ *   2. <root>/node_modules/cleargate/dist/ — cleargate installed in the target repo
+ *   3. the dist behind the first `cleargate` on PATH — a global install.
+ * Close announces a PATH dist once; the shared resolver does the rest.
+ */
+const resolveCliBin = (repoRoot, rel = 'cli.js') => resolveCliDist(repoRoot, rel, 'close_sprint');
+
+/**
+ * BUG-090: locate a file's frontmatter wherever its fence sits (behind a leading
+ * `<instructions>` block too) via assert_story_files.mjs's locateFrontmatterFence.
+ * Returns { span, yaml } where yaml is the text between the fences, or null when
+ * there is no frontmatter or its framing cannot be read (the locator throws).
+ * @param {string} raw
+ * @returns {{span: {start:number,end:number,yamlStart:number,yamlEnd:number,eol:string}, yaml: string} | null}
+ */
+function fenceYaml(raw) {
+  let span = null;
+  try {
+    span = locateFrontmatterFence(raw);
+  } catch {
+    return null;
+  }
+  if (!span) return null;
+  return { span, yaml: raw.slice(span.yamlStart, span.yamlEnd) };
+}
+
+/**
+ * SPRINT-52 prerequisite §3 / plan.md ADR-Conflict flag: for an approved standalone
+ * maintenance plan (explicit `epics: []`/`proposals: []` and a non-empty `bugs:`/
+ * `crs:` roster), Step 2.9's deferred-verification scan must be scoped to exactly
+ * that roster — never archive, and never every pending-sync file sharing
+ * `sprint_cleargate_id`, which is how an archived item like CR-081 (an old,
+ * completed sprint field) could otherwise reappear in a maintenance close.
+ * Returns null for an ordinary sprint (no plan, not approved, or epics/proposals
+ * non-empty) — Step 2.9 then runs its unchanged default scan.
+ * @param {string} repoRoot
+ * @param {string} sprintId
+ * @returns {Set<string> | null}
+ */
+function readApprovedStandaloneRoster(repoRoot, sprintId) {
+  const pendingDir = path.join(repoRoot, '.cleargate', 'delivery', 'pending-sync');
+  let entries;
+  try {
+    entries = fs.readdirSync(pendingDir);
+  } catch {
+    return null;
+  }
+  const sprintFile = entries.find(
+    (e) => (e.startsWith(`${sprintId}_`) || e === `${sprintId}.md`) && e.endsWith('.md')
+  );
+  if (!sprintFile) return null;
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(pendingDir, sprintFile), 'utf8');
+  } catch {
+    return null;
+  }
+  const fm = fenceYaml(raw);
+  if (!fm) return null;
+  const yaml = fm.yaml;
+  if (!/^approved:\s*true\s*$/m.test(yaml)) return null;
+  if (!/^epics:\s*\[\s*\]\s*$/m.test(yaml) || !/^proposals:\s*\[\s*\]\s*$/m.test(yaml)) return null;
+
+  const roster = new Set();
+  for (const key of ['bugs', 'crs']) {
+    // D1 fix: a plain substring search (yaml.indexOf(`${key}:`)) matches a decoy
+    // key ending in the same literal suffix (e.g. `known_bugs:`) when it precedes
+    // the real top-level key, silently truncating the roster. Anchor to a true
+    // line-start match instead, matching the `^key:`-per-line style already used
+    // by the `approved:`/`epics:`/`proposals:` checks above in this function.
+    const keyMatch = yaml.match(new RegExp(`^${key}:`, 'm'));
+    if (!keyMatch) continue;
+    const keyIdx = keyMatch.index;
+    const afterKey = yaml.slice(keyIdx + `${key}:`.length);
+    const inlineVal = afterKey.match(/^\s*\[([^\]]*)\]/);
+    if (inlineVal) {
+      for (const m of inlineVal[1].matchAll(/[A-Z]+-\d+/g)) roster.add(m[0].toUpperCase());
+      continue;
+    }
+    for (const line of afterKey.split('\n').slice(1)) {
+      const item = line.match(/^\s*-\s*([A-Z]+-\d+)\s*$/);
+      if (item) {
+        roster.add(item[1].toUpperCase());
+        continue;
+      }
+      if (line.match(/^[a-zA-Z_]/) && !line.match(/^\s/)) break; // next top-level key
+    }
+  }
+  return roster.size > 0 ? roster : null;
+}
+
+/** BUG-173: resolve symlinks (/tmp → /private/tmp); a path that no longer exists keeps its own form. */
+function realPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** First line of a small git admin file, or null when it is missing, unreadable or empty. */
+function readAdminLine(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n')[0].trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * BUG-173: every managed workspace that is still there. Managed: a worktree under `.worktrees/`,
+ * or one on `story/<ID>` with <ID> in the sprint roster, wherever it is, also while a rebase or
+ * bisect holds that branch. A registration that cannot be read blocks too. The main checkout never
+ * counts; the checkout close runs in is exempt only on `main` or the sprint branch. Read-only.
+ * Throws when the registrations or `.worktrees/` cannot be listed.
+ * @param {string} repoRoot
+ * @param {Set<string>} roster
+ * @param {string | null} sprintBranch  short name, e.g. `sprint/S-01`
+ * @returns {Array<{ path: string, item: string | null, fix: string }> | null}  null: not a git checkout
+ */
+function findLeftoverWorkspaces(repoRoot, roster, sprintBranch) {
+  const git = (args) =>
+    execSync(`git ${args}`, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  let commonDir;
+  let ownRoot;
+  try {
+    commonDir = path.resolve(repoRoot, git('rev-parse --git-common-dir').trim());
+    ownRoot = realPath(git('rev-parse --show-toplevel').trim());
+  } catch {
+    return null;
+  }
+
+  const entries = [];
+  for (const line of git('worktree list --porcelain').split('\n')) {
+    const [key, ...rest] = line.split(' ');
+    const value = rest.join(' ');
+    if (key === 'worktree') entries.push({ path: value, branch: null, prunable: false });
+    else if (key === 'branch') entries[entries.length - 1].branch = value;
+    else if (key === 'prunable') entries[entries.length - 1].prunable = true;
+  }
+
+  const mainRoot = realPath(entries[0].path);
+  const skip = new Set([mainRoot]);
+  const exemptBranches = ['refs/heads/main', ...(sprintBranch ? [`refs/heads/${sprintBranch}`] : [])];
+  const own = entries.find((e) => realPath(e.path) === ownRoot);
+  if (own && exemptBranches.includes(own.branch)) skip.add(ownRoot);
+
+  // `.worktrees/` may be a symlink to a folder elsewhere, so containment is also tested on real paths.
+  const managedDir = path.join(mainRoot, '.worktrees');
+  const managedReal = realPath(managedDir);
+  const within = (dir, p) => {
+    const rel = path.relative(dir, p);
+    return rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? null : rel;
+  };
+  const shown = (p) => {
+    const linked = within(managedReal, p);
+    return linked ? path.join('.worktrees', linked) : (within(mainRoot, p) ?? p);
+  };
+  // Relative to the main checkout, so a repository that itself sits under `.worktrees/` is not all managed.
+  const underWorktrees = (p) => shown(p).split(/[/\\]/).slice(0, -1).includes('.worktrees');
+  const storyId = (ref) => /^(?:ref: )?refs\/heads\/story\/(.+)$/.exec(ref ?? '')?.[1] ?? null;
+  const itemOf = (ref, p) => storyId(ref) ?? (roster.has(path.basename(p)) ? path.basename(p) : null);
+
+  const leftovers = new Map();
+
+  // Branches a stopped rebase or bisect still holds; git lists such a worktree as detached.
+  const held = new Map();
+
+  // git omits a registration with no `gitdir` file from the list, so read the admin directory too.
+  const adminRoot = path.join(commonDir, 'worktrees');
+  const registrations = fs.existsSync(adminRoot) ? fs.readdirSync(adminRoot, { withFileTypes: true }) : [];
+  for (const entry of registrations) {
+    if (!entry.isDirectory()) continue;
+    const admin = path.join(adminRoot, entry.name);
+    const link = readAdminLine(path.join(admin, 'gitdir'));
+    const head = readAdminLine(path.join(admin, 'HEAD'));
+    const wt = link ? realPath(path.dirname(path.resolve(admin, link))) : admin;
+    const refs = ['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START']
+      .map((file) => readAdminLine(path.join(admin, file)))
+      .filter(Boolean)
+      // BISECT_START holds a short branch name; the rebase files hold a full ref.
+      .map((ref) => (ref.startsWith('refs/') ? ref : `refs/heads/${ref}`));
+    held.set(wt, refs);
+    if (link && head && /^(ref: refs\/|[0-9a-f]{40})/.test(head)) continue;
+    leftovers.set(wt, {
+      path: shown(wt),
+      item: itemOf(head, wt),
+      fix: `Unreadable worktree registration ${admin}: repair it (\`git worktree repair <path>\`) or remove it by hand.`,
+    });
+  }
+
+  for (const entry of entries) {
+    const wt = realPath(entry.path);
+    if (skip.has(wt) || leftovers.has(wt)) continue;
+    const refs = [entry.branch, ...(held.get(wt) ?? [])].filter(Boolean);
+    const rosterRef = refs.find((ref) => roster.has(storyId(ref)));
+    if (!underWorktrees(wt) && !rosterRef) continue;
+    leftovers.set(wt, {
+      path: shown(wt),
+      item: itemOf(rosterRef ?? refs.find((ref) => storyId(ref)), wt),
+      fix: entry.prunable
+        ? 'Its directory is missing: restore it, or run `git worktree prune` if abandoned.'
+        : `Run \`git worktree remove "${shown(wt)}"\` if abandoned, or merge the work in progress.`,
+    });
+  }
+
+  // A checkout left under `.worktrees/` with no registration at all.
+  const listed = new Set(entries.map((e) => realPath(e.path)));
+  for (const name of fs.existsSync(managedDir) ? fs.readdirSync(managedDir).sort() : []) {
+    const wt = realPath(path.join(managedDir, name));
+    if (skip.has(wt) || listed.has(wt) || leftovers.has(wt)) continue;
+    if (!fs.existsSync(path.join(wt, '.git'))) continue;
+    leftovers.set(wt, {
+      path: shown(wt),
+      item: itemOf(null, wt),
+      fix: 'It has no worktree registration: save any work in it, then remove the directory by hand.',
+    });
+  }
+
+  return [...leftovers.values()];
+}
+
+/**
+ * CR-156 (D-1, D-6): refuse while a merge is on record as interrupted, or while a post-merge test is
+ * still due for an item that is not Done. Read-only; exits 1 on a refusal. The two paths are those of
+ * merge_story.mjs. A record or a call that cannot be read refuses: it is never "none".
+ * @param {string} repoRoot
+ * @param {string} sprintId
+ * @param {any} state
+ */
+async function refuseUnfinishedMerge(repoRoot, sprintId, state) {
+  if (!insideGit(repoRoot)) return;
+  const stop = (text) => {
+    process.stderr.write(`close_sprint: Step 2.7 failed: ${text}\n`);
+    process.exit(1);
+  };
+  const run = (id, sprint) => `node .cleargate/scripts/merge_story.mjs ${id} --sprint ${sprint}`;
+  const git = (args) => execSync(`git ${args}`, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  let dir;
+  let ownRoot;
+  try {
+    dir = path.join(path.resolve(repoRoot, git('rev-parse --git-common-dir')), 'cleargate-merge');
+    ownRoot = realPath(git('rev-parse --show-toplevel'));
+  } catch (err) {
+    stop(`cannot check for an interrupted merge: ${String(/** @type {any} */ (err).stderr || /** @type {Error} */ (err).message).trim().split('\n')[0]}`);
+  }
+
+  const file = path.join(dir, 'advance.json');
+  let text = null;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (/** @type {any} */ (err).code !== 'ENOENT') text = '';
+  }
+  if (text !== null) {
+    let record = null;
+    try { record = JSON.parse(text); } catch { /* refused below */ }
+    const [id] = typeof record?.id === 'string' ? extractWorkItemIds(record.id) : [];
+    if (!id || id !== record.id || typeof record.root !== 'string' || !/^SPRINT-[A-Za-z0-9._-]+$/.test(record.sprintId ?? '')) {
+      stop(
+        `${file}, the record of an interrupted merge, cannot be read; a checkout may be half merged.\n` +
+        '  Check `git status` in your checkouts, repair what is half merged, then delete that file and re-run close.'
+      );
+    }
+    if (record.sprintId === sprintId || realPath(record.root) === ownRoot) {
+      stop(
+        `the merge of ${id}${typeof record.branch === 'string' && record.branch ? ` into ${record.branch}` : ''} was interrupted; ${record.root} may be half merged (record: ${file}).\n` +
+        `  Run \`${run(id, record.sprintId)}\` to finish or undo it, then re-run close. If ${id} is not to be merged, ` +
+        'exit 2 with "undid the interrupted merge" is enough.'
+      );
+    }
+  } else if (fs.existsSync(path.join(dir, 'tree'))) {
+    process.stderr.write(`Step 2.7 warning: ${path.join(dir, 'tree')} is left from an earlier merge; the next merge removes it.\n`);
+  }
+
+  /** @type {any} */
+  const mergeScript = await import('./merge_story.mjs').catch(() => null);
+  if (typeof mergeScript?.testsDue !== 'function') {
+    const folder = path.join(dir, 'test-due');
+    let names = [];
+    try {
+      names = fs.readdirSync(folder).filter((n) => n.startsWith(`${sprintId}.`) && n.endsWith('.json'));
+    } catch (err) {
+      if (/** @type {any} */ (err).code !== 'ENOENT') stop(`cannot check for due post-merge tests: ${/** @type {Error} */ (err).message}`);
+    }
+    const advice = 'merge_story.mjs is older than close_sprint.mjs; re-sync .cleargate/scripts';
+    if (names.length) stop(`due post-merge tests cannot be checked: ${advice}. Records: ${names.map((n) => path.join(folder, n)).join(', ')}`);
+    process.stderr.write(`Step 2.7 warning: due post-merge tests not checked: ${advice}.\n`);
+    return;
+  }
+  let due;
+  try {
+    due = mergeScript.testsDue(repoRoot, sprintId);
+  } catch (err) {
+    stop(
+      `cannot check for due post-merge tests: ${/** @type {Error} */ (err).message}\n` +
+      `  The records are in ${path.join(dir, 'test-due')}. Fix the cause and re-run close; delete a record only if nothing of its item is owed.`
+    );
+  }
+  const owed = due.filter((d) => state.stories?.[d.id]?.state !== 'Done');
+  if (owed.length === 0) return;
+  stop(
+    `the post-merge test of ${owed.map((d) => d.id).join(', ')} has not passed.\n` +
+    owed.map((d) => `  Run \`${run(d.id, sprintId)}\`\n` +
+      (d.merge === null ? `  record ${d.file} cannot be read; if ${d.id} is no longer on the branch, delete that file\n` : '')).join('') +
+    '  When it passes, or the merge is reverted, re-run close.'
+  );
+}
+
+/** BUG-083: read just the `status:` value from a file's frontmatter. Null if unreadable. */
+function readFmStatus(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const fm = fenceYaml(raw);
+    if (!fm) return null;
+    const m = fm.yaml.match(/^status:\s*"?([^"\n#]+)"?\s*$/m);
+    return m ? m[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function usage() {
+  process.stderr.write(
+    'Usage: node close_sprint.mjs <sprint-id> [--assume-ack | --report-body-stdin] [--keep-branch]\n' +
+    '\n' +
+    'Options:\n' +
+    '  --assume-ack           Skip user acknowledgement prompt (automated tests ONLY — conversational orchestrators MUST NOT pass this);\n' +
+    '                         refused unless CLEARGATE_CI_ACK=1 (enforcement §12.3)\n' +
+    '  --report-body-stdin    Read SPRINT-<#>_REPORT.md body from stdin; implies ack (STORY-014-10)\n' +
+    '  --keep-branch          Keep sprint/S-NN after the Step 7.8 merge (or sprint_close.keep_branch: true in .cleargate/config.yml)\n'
+  );
+  process.exit(2);
+}
+
+
+// ── BUG-140: the paths close wrote ──────────────────────────────────────────
+// Step 7.8 commits these plus the closing sprint's run record (sprintRecordPaths, BUG-159). The no-flag pass writes too (2.6d, 2.6c, 3,
+// 3.5, 3.6) and is a separate process from the ack pass, so once Step 2.8 produces a finish plan every
+// record is mirrored to <sprint dir>/.close-written and the ack pass loads it back.
+/** @type {Set<string>} repo-relative, '/'-separated */
+const written = new Set();
+/** @type {string | null} */
+let ledgerPath = null;
+
+/** abs → path relative to REPO_ROOT (or its realpath), null when outside the repository. */
+function relToRepo(abs) {
+  const a = path.resolve(abs);
+  const ok = (r) => r !== '' && !r.startsWith('..') && !path.isAbsolute(r);
+  let rel = path.relative(REPO_ROOT, a);
+  if (ok(rel)) return rel.split(path.sep).join('/');
+  try {
+    const dir = fs.realpathSync(path.dirname(a));
+    rel = path.relative(fs.realpathSync(REPO_ROOT), path.join(dir, path.basename(a)));
+    if (ok(rel)) return rel.split(path.sep).join('/');
+  } catch { /* outside or gone */ }
+  return null;
+}
+
+/** Remember that close wrote (or moved, or removed) `abs`. Safe to call for any path. */
+function record(abs) {
+  if (typeof abs !== 'string' || abs === '') return;
+  const rel = relToRepo(abs);
+  if (rel === null || written.has(rel)) return;
+  written.add(rel);
+  if (ledgerPath !== null) {
+    try {
+      fs.appendFileSync(ledgerPath, rel + '\n', 'utf8');
+    } catch { /* the in-memory list still holds it */ }
+  }
+}
+
+/** Step 2.8 passed with a finish plan: load an earlier pass's ledger, then write the whole list out. */
+function startLedger(sprintDirPath) {
+  ledgerPath = path.join(sprintDirPath, '.close-written');
+  try {
+    for (const l of fs.readFileSync(ledgerPath, 'utf8').split('\n')) if (l !== '') written.add(l);
+  } catch { /* first pass */ }
+  const self = relToRepo(ledgerPath);
+  if (self !== null) written.add(self);
+  fs.writeFileSync(ledgerPath, [...written].join('\n') + '\n', 'utf8');
+}
+
+/** Run `fn`; paths under .cleargate it changed (a child process, a CLI) are recorded. */
+function tracked(fn) {
+  if (ledgerPath === null) return fn();
+  const before = snapshotDirty(REPO_ROOT);
+  try {
+    return fn();
+  } finally {
+    for (const p of changedPaths(before, snapshotDirty(REPO_ROOT))) record(path.join(REPO_ROOT, p));
+  }
+}
+
+/**
+ * Atomic write using tmp+rename pattern (per M1 update_state.mjs convention).
+ * @param {string} filePath
+ * @param {object} data
+ */
+function atomicWrite(filePath, data) {
+  const tmpFile = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpFile, filePath);
+  record(filePath);
+}
+
+/**
+ * Atomic write for a string body. Separate from atomicWrite() so we don't
+ * accidentally JSON.stringify a markdown body.
+ * @param {string} filePath
+ * @param {string} body
+ */
+function atomicWriteString(filePath, body) {
+  const tmpFile = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpFile, body, 'utf8');
+  fs.renameSync(tmpFile, filePath);
+  record(filePath);
+}
+
+/**
+ * Invoke a script via node (for .mjs scripts in the same directory).
+ * Throws on non-zero exit.
+ * @param {string} scriptName
+ * @param {string[]} scriptArgs
+ * @param {object} env
+ */
+function invokeScript(scriptName, scriptArgs, env) {
+  const scriptPath = path.join(SCRIPTS_DIR, scriptName);
+  if (!fs.existsSync(scriptPath)) {
+    throw new Error(`Script not found: ${scriptPath}`);
+  }
+  const argStr = scriptArgs.map(a => JSON.stringify(a)).join(' ');
+  const cmd = `node ${JSON.stringify(scriptPath)} ${argStr}`;
+  tracked(() => execSync(cmd, {
+    stdio: 'inherit',
+    env: Object.assign({}, process.env, env || {}),
+  }));
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+
+  if (args.length < 1) usage();
+
+  const sprintId = args[0];
+  const reportBodyStdin = args.includes('--report-body-stdin');
+  const assumeAck = args.includes('--assume-ack') || reportBodyStdin;
+  // BUG-140: keep sprint/S-NN after the Step 7.8 merge (read in both passes so the prompt shows the fate).
+  const keepBranch = args.includes('--keep-branch') || readConfigFlag(REPO_ROOT, 'sprint_close', 'keep_branch');
+
+  if (args.includes('--assume-ack') && process.env.CLEARGATE_CI_ACK !== '1') {
+    process.stderr.write(
+      'Error: --assume-ack requires CLEARGATE_CI_ACK=1.\n' +
+      'This token is never set unprompted by an agent — it is set for a single invocation\n' +
+      'only after an explicit human close authorization (Gate 4), or by CI (enforcement §12.3).\n'
+    );
+    process.exit(2);
+  }
+
+  const sprintDir = process.env.CLEARGATE_SPRINT_DIR
+    ? path.resolve(process.env.CLEARGATE_SPRINT_DIR)
+    : path.join(REPO_ROOT, '.cleargate', 'sprint-runs', sprintId);
+
+  if (!fs.existsSync(sprintDir)) {
+    process.stderr.write(`Error: sprint directory not found: ${sprintDir}\n`);
+    process.exit(1);
+  }
+
+  // STORY-066-17: Step 5 (.active) and Step 7.8 (commit, merge) act on REPO_ROOT only when the
+  // sprint dir is REPO_ROOT's own. A run whose CLEARGATE_SPRINT_DIR points elsewhere (tests) never
+  // commits, merges or clears .active in the repository the script sits in.
+  const ownSprintDir = path.join(REPO_ROOT, '.cleargate', 'sprint-runs', sprintId);
+  let closeOwnsRepo = false;
+  try {
+    closeOwnsRepo = fs.realpathSync(sprintDir) === fs.realpathSync(ownSprintDir);
+  } catch {
+    closeOwnsRepo = false;
+  }
+
+  const stateFile = process.env.CLEARGATE_STATE_FILE
+    ? path.resolve(process.env.CLEARGATE_STATE_FILE)
+    : path.join(sprintDir, 'state.json');
+
+  // ── Step 1: Load and validate state.json ──────────────────────────────────
+  if (!fs.existsSync(stateFile)) {
+    process.stderr.write(
+      `Error: state.json not found at ${stateFile}\n` +
+      `Hint: run init_sprint.mjs ${sprintId} --stories <ids> first\n`
+    );
+    process.exit(1);
+  }
+
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  } catch (err) {
+    process.stderr.write(`Error: failed to parse state.json: ${err.message}\n`);
+    process.exit(1);
+  }
+
+  // Migrate v1 → v2 if needed before strict validation. In memory only: the write waits for Step 2.7.
+  const wasV1 = state.schema_version === 1;
+  if (wasV1) {
+    state = migrateV1ToV2(state);
+  }
+
+  // Migrate v2 → v3: strip execution_mode (STORY-070-01). Done by hand here because
+  // migrateStateToV3 logs as it changes; it is called for its log once the file is written.
+  const beforeV3 = { ...state };
+  const v3Changed = 'execution_mode' in state || state.schema_version !== 3;
+  delete state.execution_mode;
+  state.schema_version = 3;
+
+  const { valid, errors } = validateState(state);
+  if (!valid) {
+    process.stderr.write('Error: state.json validation failed:\n');
+    for (const e of errors) process.stderr.write(`  - ${e}\n`);
+    process.exit(1);
+  }
+
+  // ── Step 2: Refuse if any story not in TERMINAL_STATES ────────────────────
+  const nonTerminal = [];
+  for (const [storyId, story] of Object.entries(state.stories || {})) {
+    // STORY-065-06 R2: a merged item awaiting proof may reach close; the ack pass records the gap.
+    if (!TERMINAL_STATES.includes(story.state) && story.state !== 'Sprint Review') {
+      nonTerminal.push(`${storyId}: ${story.state} — not terminal`);
+    }
+  }
+
+  if (nonTerminal.length > 0) {
+    process.stderr.write('Error: sprint cannot close — non-terminal stories:\n');
+    for (const msg of nonTerminal) {
+      process.stderr.write(`  ${msg}\n`);
+    }
+    process.exit(1);
+  }
+
+  process.stdout.write(`Step 1-2 passed: all ${Object.keys(state.stories || {}).length} stories are terminal.\n`);
+
+  // ── Step 2.7: Worktree-Closed Check (CR-022 M1, BUG-173) ─────────────────
+  // Block close while any managed workspace remains; never deletes a workspace or branch.
+  // Always enforced (STORY-070-01: execution_mode retired).
+  // Skip outside a git checkout (non-fatal — tests run against tmpdirs).
+  // Test seams: CLEARGATE_SKIP_WORKTREE_CHECK=1 bypasses entirely;
+  //             CLEARGATE_FORCE_WORKTREE_PATHS=p1,p2 injects fake paths (no git call).
+  process.stdout.write('Step 2.7: checking for leftover worktrees...\n');
+  if (process.env.CLEARGATE_SKIP_WORKTREE_CHECK === '1') {
+    process.stdout.write('Step 2.7 skipped: CLEARGATE_SKIP_WORKTREE_CHECK=1 set (test seam).\n');
+  } else {
+    let leftovers;
+    if (process.env.CLEARGATE_FORCE_WORKTREE_PATHS) {
+      // Test seam: inject fake worktree paths without running git
+      leftovers = process.env.CLEARGATE_FORCE_WORKTREE_PATHS
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => ({ path: p, item: null, fix: `Run \`git worktree remove ${p}\` if abandoned, or merge the work in progress.` }));
+    } else {
+      const sprintNum = /^SPRINT-(\d{2,3})$/.exec(sprintId);
+      try {
+        leftovers = findLeftoverWorkspaces(
+          REPO_ROOT,
+          new Set(Object.keys(state.stories || {})),
+          sprintNum ? `sprint/S-${sprintNum[1]}` : null,
+        );
+      } catch (err) {
+        // git's own stderr when a git call failed, else the system error (e.g. EACCES).
+        const reason = String(err.stderr || '').trim() || err.message;
+        process.stderr.write(
+          `close_sprint: Step 2.7 failed: cannot check for leftover worktrees: ${reason.replace(/\s*\n\s*/g, ' ')}\n`
+        );
+        process.exit(1);
+      }
+    }
+
+    if (leftovers === null) {
+      process.stdout.write('Step 2.7 skipped: git worktree list unavailable (non-fatal).\n');
+    } else if (leftovers.length === 0) {
+      process.stdout.write('Step 2.7 passed: no leftover worktrees.\n');
+    } else {
+      process.stderr.write(
+        'close_sprint: Step 2.7 failed: ' +
+        leftovers
+          .map((w) => `leftover worktree at ${w.path} (${w.item ?? 'no sprint item'})\n  ${w.fix}\n`)
+          .join('  ') +
+        '  All managed worktrees must be closed before sprint close.\n'
+      );
+      process.exit(1);
+    }
+    // CR-156: nor on an unfinished merge; the final report would describe a half-merged tree.
+    await refuseUnfinishedMerge(REPO_ROOT, sprintId, state);
+  }
+
+  if (wasV1 || v3Changed) {
+    atomicWrite(stateFile, state);
+    if (wasV1) {
+      process.stderr.write(
+        `migration: schema_version 1 → 2 for sprint ${state.sprint_id} (${Object.keys(state.stories || {}).length} stories defaulted to lane: standard)\n`
+      );
+    }
+    if (v3Changed) {
+      migrateStateToV3(beforeV3, stateFile);
+    }
+  }
+
+  // ── Step 2.75: full suite on the sprint HEAD ─────────────────────────────
+  // Only when gate-checks.json `qa.test_scopes` is set (merge_story.mjs then runs only the suites each
+  // story touches). The sprint branch HEAD needs a passing row in <sprint dir>/wave-suite.jsonl
+  // (run_wave_suite.mjs), or a passing row for an ancestor when only no-scope paths changed since (the
+  // pass line names that row). A failing row for HEAD refuses with no rerun; no covering row runs the
+  // suite once (wave `close`). Runs in both passes, before Step 2.8, so a close that cannot proceed writes
+  // nothing else. This is the one pre-check that writes (its wave-suite row, even when the run fails).
+  // Test seam: CLEARGATE_SKIP_WAVE_SUITE_CHECK=1 skips it.
+  process.stdout.write('Step 2.75: checking the wave suite on the sprint HEAD...\n');
+  if (process.env.CLEARGATE_SKIP_WAVE_SUITE_CHECK === '1') {
+    process.stdout.write('Step 2.75 skipped: CLEARGATE_SKIP_WAVE_SUITE_CHECK=1 set (test seam).\n');
+  } else {
+    const waveCheck = closeWaveCheck({ root: REPO_ROOT, sprintId, sprintDir, env: process.env });
+    if (waveCheck.skipped) {
+      process.stdout.write(`Step 2.75 skipped: ${waveCheck.lines[0]}.\n`);
+    } else if (waveCheck.ok) {
+      process.stdout.write(`Step 2.75 passed: ${waveCheck.lines[0]}.\n`);
+    } else {
+      process.stderr.write(`close_sprint: Step 2.75 failed: ${waveCheck.lines.join('\n  ')}\n`);
+      process.exit(1);
+    }
+  }
+
+  // ── Step 2.8: sprint/S-NN merges into main (read-only; Step 7.8 merges on the ack) ──
+  // STORY-066-17: runs before the dist assertion and every writer (2.6d/2.6c), in both passes, so a
+  // close that cannot proceed writes nothing. Local path (default): planFinish (lib/sprint-finish.mjs)
+  // passes when sprint/S-NN is already an ancestor of main, or `git merge-tree --write-tree` merges
+  // it cleanly (git < 2.38: warn, no pre-check), and a receiving checkout other than REPO_ROOT has no
+  // tracked changes; REPO_ROOT must be on sprint/S-NN or main. Its plan drives the Gate 4 prompt and
+  // Step 7.8. No git, a missing ref, or a nested root fails open with a warning, as before.
+  // Unchanged (today's code, verbatim): CLEARGATE_SKIP_MERGE_CHECK=1 skips 2.8 and 7.8;
+  // CLEARGATE_FORCE_MERGE_STATUS=merged|unmerged injects the verdict and skips 7.8; CR-107
+  // vcs.sprint_pr: true requires the PR already merged (gh/origin fail-CLOSED gate, origin/main
+  // fallback, squash note) and Step 7.8 prints `skipped: vcs.sprint_pr`.
+  /** @type {import('./lib/sprint-finish.mjs').FinishPlan | null} */
+  let finishPlan = null;
+  /** @type {string | null} why Step 7.8 will not run */
+  let finishSkip = null;
+  {
+    if (process.env.CLEARGATE_SKIP_MERGE_CHECK === '1') {
+      process.stdout.write('Step 2.8 skipped: CLEARGATE_SKIP_MERGE_CHECK=1 set (test seam).\n');
+      finishSkip = 'CLEARGATE_SKIP_MERGE_CHECK=1 set (test seam)';
+    } else {
+      // vcs.sprint_pr fail-CLOSED gate — placed BEFORE the sprintNumMatch
+      // test so a non-numeric sprint-id cannot bypass it.
+      const vcsSprintPr = readConfigFlag(REPO_ROOT, 'vcs', 'sprint_pr'); // CR-107
+      if (vcsSprintPr) {
+        if (!isGhOnPath()) {
+          process.stderr.write(
+            `Step 2.8 failed: vcs.sprint_pr is enabled but the gh CLI is not on PATH.\n` +
+            `  Install the GitHub CLI (https://cli.github.com), or set vcs.sprint_pr: false in .cleargate/config.yml.\n`
+          );
+          process.exit(1);
+        }
+        if (!hasOriginRemote(REPO_ROOT)) {
+          process.stderr.write(
+            `Step 2.8 failed: vcs.sprint_pr is enabled but no 'origin' remote is configured.\n` +
+            `  Add a GitHub 'origin' remote, or set vcs.sprint_pr: false in .cleargate/config.yml.\n`
+          );
+          process.exit(1);
+        }
+      }
+
+      const sprintNumMatch = /^SPRINT-(\d{2,3})$/.exec(sprintId);
+      if (!sprintNumMatch) {
+        process.stdout.write(`Step 2.8 skipped: sprint-id "${sprintId}" has no numeric portion.\n`);
+        finishSkip = `sprint-id "${sprintId}" has no numeric portion`;
+      } else {
+        const sprintBranch = `refs/heads/sprint/S-${sprintNumMatch[1]}`;
+        let mainRef = 'refs/heads/main';
+        // Step 2.8 always enforced (STORY-070-01: execution_mode retired).
+        const forcedStatus = process.env.CLEARGATE_FORCE_MERGE_STATUS;
+        if (vcsSprintPr || forcedStatus === 'merged' || forcedStatus === 'unmerged') {
+          finishSkip = vcsSprintPr ? 'vcs.sprint_pr' : `CLEARGATE_FORCE_MERGE_STATUS=${forcedStatus} set (test seam)`;
+          process.stdout.write(`Step 2.8: verifying ${sprintBranch} merged to ${mainRef}...\n`);
+
+          let isMerged = false;
+          let mergeCheckAvailable = true;
+
+          if (forcedStatus === 'merged') {
+            isMerged = true;
+          } else if (forcedStatus === 'unmerged') {
+            isMerged = false;
+          } else {
+            try {
+              execSync(
+                `git merge-base --is-ancestor ${sprintBranch} ${mainRef}`,
+                { stdio: 'pipe', cwd: REPO_ROOT, env: process.env }
+              );
+              isMerged = true;
+            } catch (mergeErr) {
+              const exitStatus = /** @type {any} */ (mergeErr).status;
+              if (exitStatus === 1) {
+                isMerged = false;
+                // CR-107 F2b: local refs/heads/main goes stale after a PR is
+                // merged on GitHub, until the human pulls. Fall back to
+                // refs/remotes/origin/main — ONLY as a fallback, never a
+                // replacement — and only when vcs.sprint_pr is enabled, so
+                // the vcs.sprint_pr:false path stays byte-identical to today.
+                if (vcsSprintPr && hasOriginRemote(REPO_ROOT)) {
+                  const originRef = 'refs/remotes/origin/main';
+                  try {
+                    execSync(
+                      `git merge-base --is-ancestor ${sprintBranch} ${originRef}`,
+                      { stdio: 'pipe', cwd: REPO_ROOT, env: process.env }
+                    );
+                    isMerged = true;
+                    mainRef = originRef;
+                  } catch {
+                    // Still not merged (or origin/main unresolvable). The
+                    // local check already established a verdict, so this
+                    // fallback never triggers the git-unavailable fail-open
+                    // below — it can only confirm a merge, not un-confirm one.
+                  }
+                }
+              } else {
+                // exit 128: refs missing or other git failure — fail-open with warning
+                mergeCheckAvailable = false;
+                process.stderr.write(
+                  `Step 2.8 warning: git merge-base check unavailable (${/** @type {Error} */ (mergeErr).message}). ` +
+                  `Skipping merge verification.\n`
+                );
+              }
+            }
+          }
+
+          if (!mergeCheckAvailable) {
+            // fail-open: refs missing or git unavailable — continue to Step 3
+          } else if (isMerged) {
+            process.stdout.write(`Step 2.8 passed: ${sprintBranch} is merged to ${mainRef}.\n`);
+          } else {
+            // Always enforced (STORY-070-01: execution_mode retired)
+            let unmergedLog = '';
+            if (!forcedStatus) {
+              try {
+                unmergedLog = execSync(
+                  `git log ${mainRef}..${sprintBranch} --oneline`,
+                  { encoding: 'utf8', cwd: REPO_ROOT, env: process.env }
+                );
+              } catch { /* unmerged-log fetch failed — proceed without */ }
+            }
+            // CR-107 F2a: squash/rebase merges leave no merge commit, so
+            // --is-ancestor correctly (if unhelpfully) reports "not merged"
+            // for a sprint that WAS merged that way. Name it explicitly via a
+            // real probe, never a static string — and only when vcs.sprint_pr
+            // is enabled and no forced status short-circuited the real check.
+            let squashNote = '';
+            if (vcsSprintPr && !forcedStatus && isSquashMerged(sprintBranch, mainRef, REPO_ROOT)) {
+              squashNote =
+                `  This sprint looks squash- or rebase-merged: its changes are already reachable from ` +
+                `${mainRef}, but no merge commit makes ${sprintBranch} an ancestor. Squash and rebase ` +
+                `merge strategies are unsupported when vcs.sprint_pr is enabled — merge the pull request ` +
+                `with a merge commit instead (gh pr merge --merge).\n`;
+            }
+            process.stderr.write(
+              `Step 2.8 failed: sprint/S-${sprintNumMatch[1]} not merged to main.\n` +
+              (unmergedLog ? `  Unmerged commits:\n${unmergedLog}` : '') +
+              squashNote +
+              `  Resolve: merge sprint/S-${sprintNumMatch[1]} → main, then re-run close_sprint.mjs.\n`
+            );
+            process.exit(1);
+          }
+        } else {
+          process.stdout.write(`Step 2.8: checking ${sprintBranch} merges into ${mainRef}...\n`);
+          const plan = planFinish({ root: REPO_ROOT, sprintBranch: `sprint/S-${sprintNumMatch[1]}`, keepBranch });
+          for (const w of plan.warnings) process.stderr.write(`Step 2.8 warning: ${w}\n`);
+          if (plan.unavailable) {
+            // fail-open, as before: no git, a missing ref or a nested root — continue; Step 7.8 skips
+            process.stderr.write(
+              `Step 2.8 warning: git merge check unavailable (${plan.error}). Skipping merge verification.\n`
+            );
+            finishSkip = `Step 2.8 could not check sprint/S-${sprintNumMatch[1]} (${plan.error})`;
+          } else if (!plan.ok) {
+            process.stderr.write(
+              `Step 2.8 failed: ${plan.error}\n` +
+              plan.details.map((d) => `  ${d}\n`).join('') +
+              `  Resolve: ${plan.resolve}, then re-run close_sprint.mjs.\n`
+            );
+            process.exit(1);
+          } else {
+            process.stdout.write(
+              plan.merged
+                ? `Step 2.8 passed: ${sprintBranch} is merged to ${mainRef}.\n`
+                : `Step 2.8 passed: ${sprintBranch} merges cleanly into ${mainRef}; Step 7.8 merges it on the ack.\n`
+            );
+            if (closeOwnsRepo) {
+              finishPlan = plan;
+              startLedger(sprintDir);
+            } else finishSkip = `sprint dir ${sprintDir} is not ${ownSprintDir}`;
+          }
+        }
+      }
+    }
+  }
+
+  // ── Step 2.5: v2.1 validation — activation-gated ──────────────────────────
+  // Activation gate: at least one story has lane: 'fast'
+  // (schema_version is always >= 3 post-STORY-070-01 migrator)
+  const hasFastLane = Object.values(state.stories || {}).some(
+    (s) => /** @type {any} */ (s).lane === 'fast'
+  );
+
+  if (hasFastLane) {
+    // Naming convention: sprint dir must match ^SPRINT-\d{2,3}$
+    const sprintDirName = path.basename(sprintDir);
+    if (!/^SPRINT-\d{2,3}$/.test(sprintDirName)) {
+      process.stderr.write(
+        `close_sprint: sprint dir "${sprintDirName}" does not match ^SPRINT-\\d{2,3}$\n` +
+        `  Expected format: SPRINT-NN or SPRINT-NNN (e.g. SPRINT-14)\n` +
+        `  Got: "${sprintDirName}" at path: ${sprintDir}\n`
+      );
+      process.exit(1);
+    }
+
+    // Read SPRINT-<#>_REPORT.md (with legacy REPORT.md fallback for pre-CR-021 sprints)
+    const reportFile2 = reportFilename(sprintDir, sprintId, { forRead: true });
+    if (!fs.existsSync(reportFile2) && !assumeAck) {
+      // STORY-066-17 (S25): the no-flag pass runs before the Reporter. Step 4 asks for the report;
+      // the next no-flag pass validates it before the ack prompt. The ack pass still exits 1 below.
+      process.stdout.write(
+        `Step 2.5 deferred: ${path.basename(reportFile2)} not written yet — the Reporter writes it at Step 4; ` +
+        'it is validated before the ack prompt.\n'
+      );
+    } else {
+    if (!fs.existsSync(reportFile2)) {
+      process.stderr.write(
+        `close_sprint: v2.1 validation requires ${path.basename(reportFile2)} at ${reportFile2}\n` +
+        '  Run the Reporter agent first, then re-run close_sprint.mjs.\n'
+      );
+      process.exit(1);
+    }
+    const report = fs.readFileSync(reportFile2, 'utf8');
+
+    // Check required §3 metric rows
+    const requiredMetricRows = [
+      /Fast-Track Ratio/,
+      /Fast-Track Demotion Rate/,
+      /Hotfix Count/,
+      /Hotfix-to-Story Ratio/,
+      /Hotfix Cap Breaches/,
+      /LD events/,
+    ];
+    const missingMetrics = requiredMetricRows.filter((rx) => !rx.test(report));
+    if (missingMetrics.length > 0) {
+      process.stderr.write(
+        `close_sprint: §3 missing rows: ${missingMetrics.map((rx) => rx.source).join(', ')}\n`
+      );
+      process.exit(1);
+    }
+
+    // Check required §5 sections
+    const requiredSections = [
+      /Lane Audit/,
+      /Hotfix Audit/,
+      /Hotfix Trend/,
+    ];
+    const missingSections = requiredSections.filter((rx) => !rx.test(report));
+    if (missingSections.length > 0) {
+      process.stderr.write(
+        `close_sprint: §5 missing: ${missingSections.map((rx) => rx.source).join(', ')}\n`
+      );
+      process.exit(1);
+    }
+
+    // STORY-065-06 R6: a present goal_verdict must be one of the three values; an absent key passes.
+    {
+      const fmV = fenceYaml(report);
+      const mV = fmV ? fmV.yaml.match(/^goal_verdict\s*:(.*)$/m) : null;
+      if (mV) {
+        const v = mV[1].replace(/\s+#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+        if (!['met', 'partial', 'missed'].includes(v)) {
+          process.stderr.write(
+            `close_sprint: goal_verdict "${v}" in ${path.basename(reportFile2)} is not one of met | partial | missed\n`
+          );
+          process.exit(1);
+        }
+      }
+    }
+
+    process.stdout.write('Step 2.5 passed: v2.1 validation — all required §3 metrics and §5 sections present.\n');
+    } // end Step 2.5 deferral else
+  }
+
+  // ── WS8(e) Dist Fail-Closed Assertion ────────────────────────────────────
+  // Verify that cleargate-cli/dist/cli.js is present BEFORE attempting the
+  // Step 2.6 cascade. Absent dist means the build is stale and the lifecycle/
+  // orphan/parent-rollup/backsync/merge gates will silently no-op — that is
+  // worse than failing loudly. Exit 1 early so the operator fixes the build.
+  //
+  // Test seam bypass: CLEARGATE_SKIP_LIFECYCLE_CHECK=1 skips this assertion
+  // (the deliberate skip-env path for test environments where the CLI binary
+  // is intentionally absent — e.g. sandbox-only sprint dirs).
+  if (process.env.CLEARGATE_SKIP_LIFECYCLE_CHECK !== '1') {
+    const cliBinEarly = resolveCliBin(REPO_ROOT);
+    if (cliBinEarly === null) {
+      const probe = probePathCli();
+      process.stderr.write(
+        `cleargate CLI dist not found.\n` +
+        `  Looked for: <root>/cleargate-cli/dist/cli.js (meta-repo),\n` +
+        `              <root>/node_modules/cleargate/dist/cli.js (installed), and\n` +
+        `              the first \`cleargate\` on PATH, if it resolves to <package>/dist/cli.js (global install)\n` +
+        (probe.bin !== null
+          ? `  The first \`cleargate\` on PATH is ${probe.bin} (resolves to ${probe.real ?? probe.bin}), which is not <package>/dist/cli.js, so it is not used.\n`
+          : '') +
+        `  Fix: npm i -g cleargate, or npm install cleargate in this repo  (or \`npm run build\` in cleargate-cli/ when developing ClearGate itself)\n` +
+        `  An npx-only setup leaves no dist on disk: install cleargate, then re-run.\n` +
+        `  The lifecycle/orphan/parent-rollup/backsync/merge gates require a built CLI dist.\n`
+      );
+      process.exit(1);
+    }
+  }
+
+  // BUG-077 (round 2): 2.6d must precede EVERY step that judges an artifact by
+  // its FRONTMATTER status — not just 2.6c. Step 2.6 (lifecycle reconciliation)
+  // and 2.6b read the same field, and 2.6d is the only step that writes it from
+  // state.json. Round 1 moved 2.6d ahead of 2.6c alone, which left 2.6 still
+  // failing a first close with:
+  //   DRIFT: STORY-NNN-NN status=Approved in pending-sync, expected Completed
+  // for a story that was Done in state.json all along. Found by running a close
+  // on a fresh consumer project rather than on an already-half-closed sprint.
+
+  // BUG-077 (round 3 — the actual invariant): every step that WRITES an
+  // artifact's frontmatter status must precede every step that JUDGES it.
+  //
+  //   writers: 2.6d (stories, from state.json)  2.6c (parents, from children)
+  //   judges:  2.6  (lifecycle reconciliation)  2.6b (cross-sprint orphan drift)
+  //
+  // Order is therefore 2.6d -> 2.6c -> 2.6 -> 2.6b.
+  //
+  // Round 1 moved 2.6d ahead of 2.6c only, and 2.6 still failed a first close on
+  // the stories. Round 2 moved 2.6d ahead of 2.6 as well, and 2.6 then failed on
+  // the EPIC — because 2.6d syncs stories but 2.6c is what sets parents, and it
+  // was still running last. Each round fixed the symptom in front of it; this is
+  // the rule that covers all of them.
+
+  // ── Step 2.6d: Same-Sprint Story Backsync (BUG-032) ─────────────────────────
+  // Flip all Done-state stories in the closing sprint from their current
+  // frontmatter status to `status: Completed, approved: true`, then move
+  // the file from pending-sync/ to archive/.
+  //
+  // Root cause: reconcileCrossSprintOrphans explicitly SKIPS the active sprint
+  // (reads .active sentinel). No prior step flipped same-sprint story frontmatter.
+  // This step fills that gap.
+  //
+  // Idempotence: stories already at a terminal status are silently skipped.
+  // Runs unconditionally (no CLEARGATE_SKIP_* seam) — the function is pure FS,
+  // no git calls, no CLI binary required. CLEARGATE_REPO_ROOT overrides delivery paths.
+  process.stdout.write('Step 2.6d: back-syncing same-sprint story frontmatter...\n');
+  try {
+    const reconcilerMod26d = await import(
+      // BUG-076: resolve via the same multi-root lookup as every other CLI
+      // reference. SCRIPTS_DIR/../.. is the meta-repo layout only; a consumer
+      // install has the lib under node_modules/cleargate/dist/.
+      // BUG-114: the script-root lookup is local-only, so a REPO_ROOT install wins over the PATH dist.
+      (localCliDist(path.resolve(SCRIPTS_DIR, '..', '..'), path.join('lib', 'lifecycle-reconcile.js'))
+        ?? resolveCliBin(REPO_ROOT, path.join('lib', 'lifecycle-reconcile.js'))
+        ?? '/nonexistent-cleargate-lib')
+    ).catch(() => null);
+
+    if (!reconcilerMod26d || typeof reconcilerMod26d.reconcileCurrentSprintStories !== 'function') {
+      process.stdout.write(
+        'Step 2.6d skipped: reconcileCurrentSprintStories not in built CLI — rebuild cleargate-cli/.\n',
+      );
+    } else {
+      const deliveryRoot26d = path.join(REPO_ROOT, '.cleargate', 'delivery');
+      const sprintRunsRoot26d = path.join(REPO_ROOT, '.cleargate', 'sprint-runs');
+
+      const backsyncResult = reconcilerMod26d.reconcileCurrentSprintStories({
+        deliveryRoot: deliveryRoot26d,
+        sprintRunsRoot: sprintRunsRoot26d,
+        sprintId,
+        retroactive: false,
+      });
+
+      if (backsyncResult.flipped.length > 0) {
+        for (const item of backsyncResult.flipped) {
+          // BUG-140: file_path is archive/<name> under the delivery root; the source was pending-sync/<name>.
+          record(path.resolve(deliveryRoot26d, item.file_path));
+          record(path.join(deliveryRoot26d, 'pending-sync', path.basename(item.file_path)));
+          process.stdout.write(
+            `Step 2.6d: ${item.id} status ${item.old_status} → Completed` +
+            ` (state.json: ${item.state_json_state ?? 'unknown'}) → archived at ${item.file_path}\n`,
+          );
+        }
+        process.stdout.write(
+          `Step 2.6d passed: ${backsyncResult.flipped.length} story/stories back-synced and archived.\n`,
+        );
+      } else {
+        process.stdout.write(
+          `Step 2.6d passed: no same-sprint story backsync needed` +
+          ` (${backsyncResult.skipped_already_terminal} already terminal, ` +
+          `${backsyncResult.skipped_not_done} pending non-Done).\n`,
+        );
+      }
+    }
+  } catch (e26d) {
+    process.stderr.write(`Step 2.6d warning: same-sprint backsync unavailable: ${e26d.message}\n`);
+  }
+
+  // ── Step 2.6c: Parent (Epic/Sprint) Rollup (CR-066) ──────────────────────
+  // Runs unconditionally (not gated by CLEARGATE_SKIP_LIFECYCLE_CHECK).
+  // For each active parent in delivery/pending-sync/, checks children coverage:
+  //   auto-flip      → rewrite status: Completed atomically, log one line.
+  //   halt-partial   → collect into haltList; exit 1 after processing all.
+  //   halt-zero-children → collect into haltList; exit 1 after processing all.
+  //   no-op / skip-deferred → silent.
+  //   skip-open-scope / skip-carry-over → one "not flipped" line, no halt (BUG-142).
+  // Defensive guard: if walkActiveParents is not a function (stale dist/), skip with warning.
+  // BUG-119 scope: only the closing sprint and the parents its roster items name
+  // (parent_epic_ref / parent_ref / parent_cleargate_id) are flipped, archived or
+  // halted. Any other parent with a halt verdict only prints a warning.
+
+  /**
+   * Atomic in-place status rewrite (raw-bytes regex-replace).
+   * Follows FLASHCARD 2026-04-24 #frontmatter #write-back pattern.
+   * BUG-090: the rewrite is spliced into the located YAML span by offset, so a
+   * leading `<instructions>` block stays byte-identical and is never matched.
+   * @param {string} filePath
+   * @param {string} newStatus
+   */
+  function setFrontmatterStatusAtomic(filePath, newStatus) {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const fm = fenceYaml(raw);
+    if (!fm) throw new Error(`No frontmatter in ${filePath}`);
+    const newFm = fm.yaml.replace(/^status:.*$/m, `status: ${newStatus}`);
+    const newRaw = raw.slice(0, fm.span.yamlStart) + newFm + raw.slice(fm.span.yamlEnd);
+    const tmp = filePath + '.tmp.' + process.pid;
+    fs.writeFileSync(tmp, newRaw, 'utf8');
+    fs.renameSync(tmp, filePath);
+    record(filePath);
+  }
+
+  /** CR-142: in-scope epics Step 2.6c left open, for the Gate 4 prompt. */
+  const openScopeEpics = [];
+  /** CR-143: true only once Step 2.6c's walkActiveParents returned in this run; Step 2.6 hides open-scope epics only then. */
+  let parentRollupJudged = false;
+
+  // ── Step 2.6c test seam ──────────────────────────────────────────────────────
+  if (process.env.CLEARGATE_SKIP_PARENT_ROLLUP === '1') {
+    process.stdout.write('Step 2.6c skipped: CLEARGATE_SKIP_PARENT_ROLLUP=1 set (test seam).\n');
+  } else {
+  process.stdout.write('Step 2.6c: rolling up parent statuses...\n');
+  try {
+    // Use __dirname-relative path so the import finds the ACTUAL built dist,
+    // not a fixture tmpdir override (CLEARGATE_REPO_ROOT may point elsewhere in tests).
+    const scriptRepoRoot26c = path.resolve(SCRIPTS_DIR, '..', '..');
+    const reconcilerMod26c = await import(
+      (localCliDist(scriptRepoRoot26c, path.join('lib', 'lifecycle-reconcile.js')) ?? resolveCliBin(REPO_ROOT, path.join('lib', 'lifecycle-reconcile.js')) ?? '')
+    ).catch(() => null);
+
+    if (!reconcilerMod26c || typeof reconcilerMod26c.walkActiveParents !== 'function') {
+      process.stdout.write('Step 2.6c skipped: walkActiveParents not in built CLI — rebuild cleargate-cli/.\n');
+    } else {
+      // Delivery paths come from REPO_ROOT (may be fixture tmpdir in tests)
+      const deliveryRoot26c = path.join(REPO_ROOT, '.cleargate', 'delivery');
+      const archiveRoot26c = path.join(deliveryRoot26c, 'archive');
+      const results26c = await reconcilerMod26c.walkActiveParents({
+        deliveryRoot: deliveryRoot26c,
+        archiveRoot: archiveRoot26c,
+        // BUG-078: lets a SPRINT parent resolve its roster from state.json.
+        // Nothing in a story's frontmatter names its sprint.
+        sprintRunsRoot: path.join(REPO_ROOT, '.cleargate', 'sprint-runs'),
+        // BUG-119: scope from close's loaded state (CLEARGATE_STATE_FILE may point outside sprint-runs).
+        sprintScope: { sprintId, itemIds: Object.keys(state.stories || {}), stories: state.stories || {} },
+      });
+      parentRollupJudged = true;
+      // BUG-119: an older dist leaves in_scope undefined → in scope (old behaviour; fails toward halting).
+      const inScope26c = results26c.filter((r) => r.in_scope !== false);
+      const outOfScope26c = results26c.filter((r) => r.in_scope === false);
+      const flips26c = inScope26c.filter((r) => r.verdict === 'auto-flip');
+      const halts26c = inScope26c.filter(
+        (r) => r.verdict === 'halt-partial' || r.verdict === 'halt-zero-children',
+      );
+
+      for (const f of flips26c) {
+        setFrontmatterStatusAtomic(f.parent_path, 'Completed');
+
+        // BUG-083: flipping status is only half of terminality — the lifecycle
+        // reconciler also requires a Completed artifact to LIVE in archive/.
+        // 2.6d already archives the stories it syncs; 2.6c did not archive the
+        // parents it flips, so Step 2.6 then reported the self-contradictory
+        //   "DRIFT: EPIC-001 status=Completed in pending-sync, expected Completed"
+        // — a status comparison that passes, describing a location problem.
+        let archivedTo = null;
+        try {
+          if (path.dirname(f.parent_path).endsWith(path.join('delivery', 'pending-sync'))) {
+            fs.mkdirSync(archiveRoot26c, { recursive: true });
+            const dest = path.join(archiveRoot26c, path.basename(f.parent_path));
+            fs.renameSync(f.parent_path, dest);
+            record(f.parent_path);
+            record(dest);
+            archivedTo = path.relative(deliveryRoot26c, dest);
+          }
+        } catch (archErr) {
+          process.stderr.write(
+            `Step 2.6c warning: ${f.parent_id} flipped to Completed but could not be archived: ${archErr.message}\n`
+          );
+        }
+
+        process.stdout.write(
+          `Step 2.6c: ${f.parent_id} status ${f.current_status} → Completed` +
+          ` (${f.terminal_children.length}/${f.terminal_children.length} children Completed:` +
+          ` ${f.terminal_children.join(', ')}` +
+          (f.carried_children && f.carried_children.length > 0
+            ? `; carried, not completed: ${f.carried_children.join(', ')}` : '') + `)` +
+          (archivedTo ? ` → archived at ${archivedTo}` : '') + `\n`,
+        );
+      }
+
+      for (const s of inScope26c) {
+        if (s.verdict !== 'skip-open-scope' && s.verdict !== 'skip-carry-over') continue;
+        process.stdout.write(`Step 2.6c: ${s.parent_id} not flipped — ${s.skip_reason}\n`);
+        if (s.verdict === 'skip-open-scope' && Array.isArray(s.unchecked_scope_items) && s.unchecked_scope_items.length > 0) openScopeEpics.push(s);
+      }
+
+      // BUG-083 (round 2): archive any parent that is ALREADY Completed but still
+      // sitting in pending-sync. The flip loop above only reaches parents it
+      // changes; a parent completed by an earlier close attempt — or edited by
+      // hand — is a no-op there and never gets moved, so Step 2.6 reports drift
+      // forever. Terminality is status AND location; reconcile both.
+      for (const r of inScope26c) {
+        if (flips26c.includes(r)) continue;
+        try {
+          const rawFm = readFmStatus(r.parent_path);
+          if (rawFm !== 'Completed') continue;
+          if (!path.dirname(r.parent_path).endsWith(path.join('delivery', 'pending-sync'))) continue;
+          fs.mkdirSync(archiveRoot26c, { recursive: true });
+          const dest = path.join(archiveRoot26c, path.basename(r.parent_path));
+          fs.renameSync(r.parent_path, dest);
+          record(r.parent_path);
+          record(dest);
+          process.stdout.write(
+            `Step 2.6c: ${r.parent_id} already Completed but in pending-sync → archived at ` +
+            `${path.relative(deliveryRoot26c, dest)}\n`
+          );
+        } catch {
+          // Best-effort: a parent we cannot read or move is left for Step 2.6 to report.
+        }
+      }
+
+      for (const w of outOfScope26c) {
+        if (w.verdict !== 'halt-partial' && w.verdict !== 'halt-zero-children') continue;
+        process.stderr.write(`Step 2.6c warning: [${w.verdict}] ${w.halt_reason} — outside ${sprintId}; not flipped, archived or halted\n`);
+      }
+
+      if (halts26c.length > 0) {
+        process.stderr.write(`Step 2.6c HALT: ${halts26c.length} parent(s) require manual ack:\n`);
+        for (const h of halts26c) {
+          process.stderr.write(`  - [${h.verdict}] ${h.halt_reason}\n`);
+        }
+        process.exit(1);
+      }
+
+      process.stdout.write(`Step 2.6c passed: ${flips26c.length} parent(s) auto-flipped; no halts.\n`);
+    }
+  } catch (e26c) {
+    process.stderr.write(`Step 2.6c warning: parent rollup unavailable: ${e26c.message}\n`);
+  }
+  } // end CLEARGATE_SKIP_PARENT_ROLLUP else block
+
+  // ── Step 2.6: Lifecycle Reconciliation (CR-017) ──────────────────────────
+  // Block close if any artifact referenced in this sprint's commits is still
+  // non-terminal in pending-sync (excluding carry_over: true and the closing sprint's Sprint Review items).
+  // Invokes `cleargate sprint reconcile-lifecycle <sprint-id>` CLI wrapper.
+  // Fail-open if CLI binary is unavailable (non-blocking for test environments).
+  // Test seam: CLEARGATE_SKIP_LIFECYCLE_CHECK=1 skips this step entirely (non-fatal).
+  process.stdout.write('Step 2.6: running lifecycle reconciliation...\n');
+  if (process.env.CLEARGATE_SKIP_LIFECYCLE_CHECK === '1') {
+    process.stdout.write('Step 2.6 skipped: CLEARGATE_SKIP_LIFECYCLE_CHECK=1 set (test seam).\n');
+  } else {
+    try {
+      // Resolve CLI binary: prefer local dist/
+      const cliBin = resolveCliBin(REPO_ROOT);
+
+      if (cliBin !== null) {
+        // Read sprint start_date from frontmatter for the --since arg
+        let sinceArg = '';
+        try {
+          const pendingDir = path.join(REPO_ROOT, '.cleargate', 'delivery', 'pending-sync');
+          if (fs.existsSync(pendingDir)) {
+            const entries = fs.readdirSync(pendingDir);
+            const sprintFile = entries.find(
+              (e) => (e.startsWith(`${sprintId}_`) || e === `${sprintId}.md`) && e.endsWith('.md')
+            );
+            if (sprintFile) {
+              const raw = fs.readFileSync(path.join(pendingDir, sprintFile), 'utf8');
+              const startDateMatch = /^start_date:\s*(.+)$/m.exec(raw);
+              if (startDateMatch && startDateMatch[1]) {
+                sinceArg = `--since ${startDateMatch[1].trim()}`;
+              }
+            }
+          }
+        } catch { /* ignore */ }
+
+        const reconcileArgs = [
+          'node', JSON.stringify(cliBin), 'sprint', 'reconcile-lifecycle', JSON.stringify(sprintId),
+        ];
+        if (sinceArg) reconcileArgs.push(sinceArg);
+        const reconcileCmd = reconcileArgs.join(' ');
+
+        try {
+          // CR-143: close is the only setter; an inherited value is dropped.
+          const env26 = { ...process.env };
+          if (parentRollupJudged) env26.CLEARGATE_OPEN_SCOPE_JUDGED = '1';
+          else delete env26.CLEARGATE_OPEN_SCOPE_JUDGED;
+          tracked(() => execSync(reconcileCmd, { stdio: 'inherit', env: env26 }));
+          process.stdout.write('Step 2.6 passed: lifecycle reconciliation clean.\n');
+        } catch (_reconcileErr) {
+          // Exit code 1 from reconcile-lifecycle means drift found
+          process.stderr.write(
+            'close_sprint: Step 2.6 FAILED — lifecycle drift blocks sprint close.\n' +
+            '  Remediate the listed artifacts and re-run close_sprint.mjs.\n' +
+            '  To carry over a story, CR or bug: set carry_over: true in its frontmatter.\n' +
+            '  An epic is completed by Step 2.6c, not carried: finish its children and tick its built IN-SCOPE lines (tick_epic_scope.mjs).\n'
+          );
+          process.exit(1);
+        }
+      } else {
+        process.stdout.write('Step 2.6 skipped: no built CLI found in cleargate-cli/dist, node_modules/cleargate/dist or behind PATH (non-fatal).\n');
+      }
+    } catch (step26Err) {
+      // Unexpected error — fail-open (log but do not block)
+      process.stderr.write(`Step 2.6 warning: lifecycle reconciliation unavailable: ${step26Err.message}\n`);
+    }
+  }
+
+  // ── Step 2.6b: Cross-Sprint Orphan Drift Check (CR-048) ─────────────────────
+  // Detect items in pending-sync/ with non-terminal status whose state.json entry
+  // in any closed sprint shows Done — i.e., completed but never archived.
+  // Always enforced (STORY-070-01: execution_mode retired).
+  // Test seam: CLEARGATE_SKIP_LIFECYCLE_CHECK=1 also skips this step.
+  process.stdout.write('Step 2.6b: checking for cross-sprint orphan drift...\n');
+  if (process.env.CLEARGATE_SKIP_LIFECYCLE_CHECK !== '1') {
+    try {
+      const cliBin26b = resolveCliBin(REPO_ROOT);
+      if (cliBin26b !== null) {
+        // Dynamic import the compiled reconciler function
+        const reconcilerMod = await import(
+          (resolveCliBin(REPO_ROOT, path.join('lib', 'lifecycle-reconcile.js')) ?? '')
+        ).catch(() => null);
+
+        if (reconcilerMod && typeof reconcilerMod.reconcileCrossSprintOrphans === 'function') {
+          const deliveryRoot = path.join(REPO_ROOT, '.cleargate', 'delivery');
+          const sprintRunsRoot = path.join(REPO_ROOT, '.cleargate', 'sprint-runs');
+          const orphanResult = reconcilerMod.reconcileCrossSprintOrphans({ deliveryRoot, sprintRunsRoot });
+
+          if (orphanResult.drift.length > 0) {
+            process.stderr.write(
+              `Step 2.6b: ${orphanResult.drift.length} cross-sprint orphan(s) detected:\n`
+            );
+            for (const item of orphanResult.drift) {
+              process.stderr.write(
+                `  ${item.id} — status: ${item.pending_sync_status} in pending-sync, ` +
+                `state: ${item.state_json_state} in ${item.state_json_sprint}\n`
+              );
+            }
+            // Always enforced (STORY-070-01: execution_mode retired)
+            process.stderr.write(
+              'close_sprint: Step 2.6b FAILED — orphan drift blocks sprint close.\n' +
+              '  Archive the listed items and re-run close_sprint.mjs.\n'
+            );
+            process.exit(1);
+          } else {
+            process.stdout.write('Step 2.6b passed: no cross-sprint orphan drift.\n');
+          }
+        } else {
+          process.stdout.write('Step 2.6b skipped: reconcileCrossSprintOrphans not available in built CLI.\n');
+        }
+      } else {
+        process.stdout.write('Step 2.6b skipped: CLI binary not found (non-fatal).\n');
+      }
+    } catch (step26bErr) {
+      process.stderr.write(`Step 2.6b warning: orphan check unavailable: ${step26bErr.message}\n`);
+    }
+  } else {
+    process.stdout.write('Step 2.6b skipped: CLEARGATE_SKIP_LIFECYCLE_CHECK=1 set (test seam).\n');
+  }
+
+  // BUG-077 ORDERING FIX: 2.6d (child backsync) now runs BEFORE 2.6c (parent
+  // rollup). 2.6c judges a parent by its children's FRONTMATTER status, but
+  // 2.6d is the step that flips those children from their in-flight status to
+  // `Completed` using state.json. With 2.6c first, every parent saw
+  // "0/N children terminal" and halted on a first close, even when every child
+  // was Done in state.json. The two steps have no dependency in this direction,
+  // so swapping them makes the rollup see the truth it was always meant to read.
+
+
+  // ── Step 2.9: evidence (STORY-065-06) ───────────────────────────────────────
+  // Every item except Parking Lot: proven at its declared tier (evidence/<ID>.json, read through
+  // lib/proof.mjs), or built, not proven. An item with no proof_tier is never unproven (Done at merge).
+  // Reads only; the ack pass records the gap. A green deferred-verify/<ID>.json still counts for
+  // one release (CR-082). The CR-082 failure gate below is unchanged.
+  const unprovenItems = [];
+  process.stdout.write('Step 2.9: evidence...\n');
+  // CR-156: judgeItem (prefill_report.mjs) also feeds the report, so the two cannot differ.
+  const judged = {};
+  for (const [itemId, item] of Object.entries(state.stories || {})) {
+    if (/** @type {any} */ (item).state === 'Parking Lot') continue;
+    const j = judgeItem({ repoRoot: REPO_ROOT, sprintDir, id: itemId });
+    judged[itemId] = j;
+    process.stdout.write(j.line);
+    if (j.unproven) unprovenItems.push(j.unproven);
+  }
+
+  // ── Step 2.9 (CR-082): Deferred-Verification Close Gate ─────────────────────
+  // Block close if any story in this sprint declares a deferred_verification entry
+  // with blocks: close and does NOT have a matching green result artifact.
+  // NO-OP when no story declares any deferred_verification (the common case — SPRINT-34's path).
+  // Fail-open if story-file scan throws (delivery dir absent) — print skip, continue.
+  // Test seams: CLEARGATE_SKIP_DEFERRED_VERIFY_CHECK=1 bypasses entirely;
+  //             CLEARGATE_FORCE_DEFERRED_VERIFY=<json> injects state without reading files.
+  process.stdout.write('Step 2.9: checking deferred verifications...\n');
+  {
+    if (process.env.CLEARGATE_SKIP_DEFERRED_VERIFY_CHECK === '1') {
+      process.stdout.write('Step 2.9 skipped: CLEARGATE_SKIP_DEFERRED_VERIFY_CHECK=1 set (test seam).\n');
+    } else {
+      /**
+       * Parse minimal frontmatter from a markdown file: returns an object of
+       * key: value pairs from the located YAML block (BUG-090: found behind a
+       * leading `<instructions>` block too, via fenceYaml).
+       * List fields (e.g. deferred_verification: [...]) are returned as raw strings.
+       * @param {string} raw
+       * @returns {Record<string,string>}
+       */
+      function parseFrontmatterFields(raw) {
+        const fm = fenceYaml(raw);
+        if (!fm) return {};
+        const fields = {};
+        for (const line of fm.yaml.split('\n')) {
+          const m = line.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)/);
+          if (m) fields[m[1]] = m[2].trim();
+        }
+        return fields;
+      }
+
+      /**
+       * Extract the deferred_verification list from raw frontmatter text.
+       * Looks for the multi-line YAML list following `deferred_verification:`.
+       * Returns an array of { description?, command, blocks } objects, or [].
+       * @param {string} raw
+       * @returns {Array<{description?: string, command: string, blocks: string}>}
+       */
+      function parseDeferredVerifications(raw) {
+        const fm = fenceYaml(raw);
+        if (!fm) return [];
+        const block = fm.yaml;
+        // Find the deferred_verification key and its value
+        const keyIdx = block.indexOf('deferred_verification:');
+        if (keyIdx === -1) return [];
+        const afterKey = block.slice(keyIdx + 'deferred_verification:'.length);
+        const inlineVal = afterKey.match(/^\s*\[([^\]]*)\]/);
+        if (inlineVal) {
+          const inner = inlineVal[1].trim();
+          if (!inner) return []; // empty list []
+        }
+        // Parse YAML-list items: lines starting with "- " at same or deeper indent
+        // For simplicity: if the inline value is empty or the list is multi-line,
+        // scan for list entries. A minimal deferred_verification entry has a `command:` field.
+        const lines = afterKey.split('\n');
+        const entries = [];
+        let currentEntry = null;
+        for (const line of lines) {
+          const listItem = line.match(/^(\s*)-\s+(.*)/);
+          const keyVal = line.match(/^\s+([a-zA-Z_]+)\s*:\s*(.*)/);
+          if (listItem) {
+            if (currentEntry) entries.push(currentEntry);
+            currentEntry = {};
+            const rest = listItem[2].trim();
+            if (rest.startsWith('{')) {
+              // Inline object: { description: ..., command: ..., blocks: ... }
+              const descM = rest.match(/description\s*:\s*([^,}]+)/);
+              const cmdM = rest.match(/command\s*:\s*([^,}]+)/);
+              const blkM = rest.match(/blocks\s*:\s*([^,}]+)/);
+              if (descM) currentEntry.description = descM[1].trim().replace(/['"]/g, '');
+              if (cmdM) currentEntry.command = cmdM[1].trim().replace(/['"]/g, '');
+              if (blkM) currentEntry.blocks = blkM[1].trim().replace(/['"]/g, '');
+            }
+          } else if (keyVal && currentEntry !== null) {
+            const k = keyVal[1].trim();
+            const v = keyVal[2].trim().replace(/['"]/g, '');
+            currentEntry[k] = v;
+          } else if (line.match(/^[a-zA-Z_]/) && !line.match(/^\s/)) {
+            // Hit a top-level key — end of list
+            break;
+          }
+        }
+        if (currentEntry) entries.push(currentEntry);
+        // Filter to only entries that have a command (valid entries)
+        return entries.filter((e) => e && (e.command || e.blocks));
+      }
+
+      // Determine the declared deferred-verify entries per story
+      /** @type {Record<string, {declared: Array<{command:string,blocks:string}>, result: string|null}>} */
+      let deferredMap = {};
+      let storyFileScanAvailable = true;
+
+      if (process.env.CLEARGATE_FORCE_DEFERRED_VERIFY) {
+        // Test seam: inject state without reading real story files
+        try {
+          deferredMap = JSON.parse(process.env.CLEARGATE_FORCE_DEFERRED_VERIFY);
+        } catch (parseErr) {
+          process.stderr.write(
+            `Step 2.9 warning: CLEARGATE_FORCE_DEFERRED_VERIFY is not valid JSON: ${/** @type {Error} */ (parseErr).message}\n`
+          );
+          storyFileScanAvailable = false;
+        }
+      } else {
+        // SPRINT-52 prerequisite §3: an approved standalone maintenance plan scopes
+        // this scan to its declared bugs:/crs: roster within pending-sync only — an
+        // archived item sharing sprint_cleargate_id (e.g. CR-081) is never scanned.
+        // An ordinary sprint (no such plan) keeps today's default: both dirs, every
+        // file sharing sprint_cleargate_id.
+        const standaloneRoster = readApprovedStandaloneRoster(REPO_ROOT, sprintId);
+        try {
+          const deliveryBase = path.join(REPO_ROOT, '.cleargate', 'delivery');
+          const dirsToScan = standaloneRoster
+            ? [path.join(deliveryBase, 'pending-sync')]
+            : [
+                path.join(deliveryBase, 'pending-sync'),
+                path.join(deliveryBase, 'archive'),
+              ];
+          for (const dir of dirsToScan) {
+            if (!fs.existsSync(dir)) continue;
+            for (const fname of fs.readdirSync(dir)) {
+              if (!fname.endsWith('.md')) continue;
+              const idMatch = /^([A-Z]+-\d+)/.exec(fname);
+              if (standaloneRoster && (!idMatch || !standaloneRoster.has(idMatch[1].toUpperCase()))) continue;
+              const fpath = path.join(dir, fname);
+              let raw;
+              try {
+                raw = fs.readFileSync(fpath, 'utf8');
+              } catch {
+                continue;
+              }
+              const fields = parseFrontmatterFields(raw);
+              if (fields['sprint_cleargate_id'] !== sprintId) continue;
+              // This file belongs to the sprint — check for deferred_verification
+              const entries = parseDeferredVerifications(raw);
+              const storyId = fields['story_id'] || fields['cr_id'] || fields['bug_id'] || fname.replace('.md', '');
+              if (entries.length > 0) {
+                deferredMap[storyId] = { declared: entries, result: null };
+              }
+            }
+          }
+        } catch (scanErr) {
+          storyFileScanAvailable = false;
+          process.stdout.write(
+            `Step 2.9 skipped: story-file scan unavailable (non-fatal): ${/** @type {Error} */ (scanErr).message}\n`
+          );
+        }
+      }
+
+      if (!storyFileScanAvailable) {
+        // fail-open: scan threw, already printed message above
+      } else {
+        // Check: any stories with deferred_verification declared?
+        const storiesWithDeferred = Object.keys(deferredMap);
+        if (storiesWithDeferred.length === 0) {
+          // NO-OP: no deferred verifications — silent pass (SPRINT-34's own close path)
+          process.stdout.write('Step 2.9 passed: no deferred verifications declared.\n');
+        } else {
+          const deferred_verify_dir = path.join(sprintDir, 'deferred-verify');
+          const failures = [];
+
+          for (const storyId of storiesWithDeferred) {
+            const { declared, result: forcedResult } = deferredMap[storyId];
+            const closeEntries = declared.filter(
+              (e) => !e.blocks || e.blocks === 'close'
+            );
+            if (closeEntries.length === 0) continue;
+
+            if (forcedResult !== undefined && forcedResult !== null) {
+              // Test seam: result injected via CLEARGATE_FORCE_DEFERRED_VERIFY
+              if (forcedResult !== 'green') {
+                for (const entry of closeEntries) {
+                  failures.push({ storyId, command: entry.command, reason: forcedResult ?? 'unrun' });
+                }
+              }
+            } else {
+              // Read result artifact from deferred-verify/<STORY-ID>.json
+              const resultFile = path.join(deferred_verify_dir, `${storyId}.json`);
+              if (!fs.existsSync(resultFile)) {
+                for (const entry of closeEntries) {
+                  failures.push({ storyId, command: entry.command, reason: 'no result file' });
+                }
+              } else {
+                let resultJson;
+                try {
+                  resultJson = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+                } catch {
+                  for (const entry of closeEntries) {
+                    failures.push({ storyId, command: entry.command, reason: 'unreadable result file' });
+                  }
+                  continue;
+                }
+                if (resultJson.status !== 'green' || resultJson.exit_code !== 0) {
+                  for (const entry of closeEntries) {
+                    failures.push({
+                      storyId,
+                      command: entry.command,
+                      reason: `status=${resultJson.status ?? 'unknown'} exit_code=${resultJson.exit_code ?? 'unknown'}`,
+                    });
+                  }
+                }
+              }
+            }
+          }
+
+          if (failures.length > 0) {
+            process.stderr.write(
+              `Step 2.9 failed: ${failures.length} deferred verification(s) not green:\n`
+            );
+            for (const f of failures) {
+              process.stderr.write(
+                `  - ${f.storyId}: command="${f.command}" reason=${f.reason}\n`
+              );
+            }
+            process.stderr.write(
+              `  Run each command, write the result to ${deferred_verify_dir}/<STORY-ID>.json,\n` +
+              `  then re-run close_sprint.mjs.\n`
+            );
+            process.exit(1);
+          } else {
+            process.stdout.write(
+              `Step 2.9 passed: all ${storiesWithDeferred.length} story/stories' deferred verifications are green.\n`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // ── Step 3: Invoke prefill_report.mjs ─────────────────────────────────────
+  process.stdout.write('Step 3: running prefill_report.mjs...\n');
+  try {
+    invokeScript('prefill_report.mjs', [sprintId], {
+      CLEARGATE_STATE_FILE: stateFile,
+      CLEARGATE_SPRINT_DIR: sprintDir,
+      CLEARGATE_REPO_ROOT: REPO_ROOT,
+      CLEARGATE_CLOSE_PASS: assumeAck ? 'ack' : '', // CR-156: the reviewed block stays until the close event
+    });
+  } catch (err) {
+    process.stderr.write(`Error: prefill_report.mjs failed: ${err.message}\n`);
+    process.exit(1);
+  }
+
+  // ── Step 3.5: Build curated Reporter context bundle ───────────────────────
+  const bundlePath = path.join(sprintDir, '.reporter-context.md');
+  const MIN_BUNDLE_BYTES = 2048;
+  if (process.env.CLEARGATE_SKIP_BUNDLE_CHECK === '1') {
+    process.stdout.write('Step 3.5 skipped: CLEARGATE_SKIP_BUNDLE_CHECK=1 set (test seam).\n');
+  } else {
+    process.stdout.write('Step 3.5: building Reporter context bundle...\n');
+    try {
+      invokeScript('prep_reporter_context.mjs', [sprintId], {
+        CLEARGATE_STATE_FILE: stateFile,
+        CLEARGATE_SPRINT_DIR: sprintDir,
+      });
+      if (!fs.existsSync(bundlePath)) {
+        throw new Error(`bundle not written at ${bundlePath}`);
+      }
+      record(bundlePath);
+      const bundleSize = fs.statSync(bundlePath).size;
+      // BUG-082: the size floor is a smoke test for a TRUNCATED bundle, but it
+      // cannot tell "truncated" from "legitimately smaller". A sprint with no
+      // token ledger (BUG-081 — hooks never fired, cross-repo orchestration,
+      // a hand-run sprint) produces a valid bundle that is simply missing its
+      // cost section, and the floor rejected it — blocking close for absent
+      // data rather than bad data.
+      //
+      // Structure is the real signal: a bundle that carries its required
+      // headings is complete regardless of byte count.
+      const bundleText = fs.readFileSync(bundlePath, 'utf8');
+      const REQUIRED_BUNDLE_HEADINGS = [
+        '## Sprint Plan Slices',
+        '## State.json Summary',
+        '## REPORT Template',
+      ];
+      const missingHeadings = REQUIRED_BUNDLE_HEADINGS.filter((h) => !bundleText.includes(h));
+      if (bundleSize < MIN_BUNDLE_BYTES && missingHeadings.length > 0) {
+        throw new Error(
+          `bundle too small (${bundleSize}B < ${MIN_BUNDLE_BYTES}B) AND missing required ` +
+          `section(s) ${missingHeadings.join(', ')}: ${bundlePath}`
+        );
+      }
+      if (bundleSize < MIN_BUNDLE_BYTES) {
+        process.stdout.write(
+          `Step 3.5 note: bundle is ${bundleSize}B (under the ${MIN_BUNDLE_BYTES}B smoke-test floor) ` +
+          `but carries every required section — accepting. A sprint with no token ledger is ` +
+          `legitimately smaller.\n`
+        );
+      }
+      process.stdout.write(`Step 3.5 passed: ${bundlePath} ready (${Math.round(bundleSize / 1024)}KB).\n`);
+    } catch (err) {
+      // Always enforced (STORY-070-01: execution_mode retired)
+      const msg = /** @type {Error} */ (err).message;
+      process.stderr.write(
+        `close_sprint: Step 3.5 FAILED: ${msg}\n` +
+        `  Cannot dispatch Reporter without bundle. Fix prep_reporter_context.mjs.\n` +
+        `  Diagnostic: node .cleargate/scripts/prep_reporter_context.mjs ${sprintId}\n`
+      );
+      process.exit(1);
+    }
+  }
+
+  // ── Step 3.6: Doc-refresh checklist (STORY-066-17, S28) ───────────────────
+  // Written once: never overwritten, because the orchestrator ticks it at Gate 4. Non-fatal.
+  // Step 7.8 commits it with the other close artefacts.
+  const checklistPath = path.join(sprintDir, '.doc-refresh-checklist.md');
+  if (process.env.CLEARGATE_SKIP_DOC_REFRESH === '1') {
+    process.stdout.write('Step 3.6 skipped: CLEARGATE_SKIP_DOC_REFRESH=1 set (test seam).\n');
+  } else if (fs.existsSync(checklistPath)) {
+    record(checklistPath);
+    process.stdout.write(`Step 3.6 passed: ${checklistPath} already written (kept).\n`);
+  } else {
+    process.stdout.write('Step 3.6: writing the doc-refresh checklist (prep_doc_refresh.mjs)...\n');
+    try {
+      invokeScript('prep_doc_refresh.mjs', [sprintId], {
+        CLEARGATE_REPO_ROOT: REPO_ROOT,
+        CLEARGATE_SPRINT_DIR: sprintDir,
+      });
+      if (!fs.existsSync(checklistPath)) throw new Error(`checklist not written at ${checklistPath}`);
+      record(checklistPath);
+      process.stdout.write(`Step 3.6 passed: ${checklistPath} written.\n`);
+    } catch (err) {
+      process.stderr.write(
+        `Step 3.6 warning: prep_doc_refresh.mjs failed (non-fatal): ${/** @type {Error} */ (err).message}\n`
+      );
+    }
+  }
+
+  // ── Step 4: Orchestrator spawns Reporter separately ───────────────────────
+  // This script only validates preconditions; it does NOT fork the Reporter agent.
+  const reportFile = reportFilename(sprintDir, sprintId);
+  const reportBasename = path.basename(reportFile);
+  process.stdout.write(
+    'Step 4: preconditions satisfied — orchestrator should now spawn the Reporter agent.\n' +
+    `        The Reporter writes ${reportBasename} using the sprint_report.md template.\n` +
+    `        Expected output: ${reportFile}\n`
+  );
+
+  // ── Step 4.5 (STORY-014-10): --report-body-stdin fallback ────────────────
+  // Orchestrator pipes the Reporter's markdown body here when the Reporter's
+  // Write tool is blocked. Refuses empty stdin + pre-existing report file.
+  if (reportBodyStdin) {
+    if (fs.existsSync(reportFile)) {
+      process.stderr.write(
+        `Error: ${reportBasename} already exists at ${reportFile}\n` +
+        'Delete it or skip --report-body-stdin mode to use the primary Reporter-write path.\n'
+      );
+      process.exit(1);
+    }
+    let body;
+    try {
+      body = fs.readFileSync(0, 'utf8');
+    } catch (err) {
+      process.stderr.write(`Error: failed to read stdin: ${/** @type {Error} */ (err).message}\n`);
+      process.exit(1);
+    }
+    if (!body || body.trim().length === 0) {
+      process.stderr.write('Error: empty report body — refusing to write.\n');
+      process.exit(1);
+    }
+    atomicWriteString(reportFile, body);
+    process.stdout.write(
+      `Step 4.5 (stdin mode): ${reportBasename} written (${body.length} bytes) at ${reportFile}\n`
+    );
+    // Fall through to Step 5 + 6 + 7 unconditionally — stdin mode implies ack.
+  } else if (!assumeAck) {
+    // Apply read-fallback for legacy sprints (e.g. SPRINT-15 with plain REPORT.md)
+    const reportFileForCheck = reportFilename(sprintDir, sprintId, { forRead: true });
+    if (!fs.existsSync(reportFileForCheck)) {
+      process.stdout.write(
+        `\nWaiting for Reporter to produce ${reportBasename}...\n` +
+        'After Reporter succeeds, re-run with --assume-ack to complete the close.\n' +
+        '--assume-ack is refused unless CLEARGATE_CI_ACK=1 (enforcement §12.3).\n'
+      );
+      process.exit(0);
+    }
+    // In non-assume-ack mode with existing report, prompt user
+    // STORY-066-17: the finish plan and the checklist path follow the pinned prompt line.
+    const finishLine = finishPlan !== null
+      ? finishPlan.text
+      : `Finish (Step 7.8): will not run — ${finishSkip ?? 'Step 2.8 produced no finish plan'}.`;
+    const checklistLine = fs.existsSync(checklistPath)
+      ? `Doc-refresh checklist: ${checklistPath}`
+      : 'Doc-refresh checklist: not written (Step 3.6 was skipped or failed)';
+    const unprovenLine = unprovenItems.length > 0
+      ? `Unproven: ${unprovenItems.length} — ${unprovenItems.map((u) => u.id).join(', ')}; they are recorded as built, not proven\n`
+      : '';
+    // CR-142: unticked IN-SCOPE lines of in-scope epics; close lists them and never ticks them.
+    const shortScope = (t) => (t.length > 100 ? t.slice(0, 99) + '…' : t);
+    let openScopeBlock = '';
+    for (const e of [...openScopeEpics].sort((a, b) => String(a.parent_id).localeCompare(String(b.parent_id)))) {
+      const items = e.unchecked_scope_items;
+      const k = items.length;
+      const named = items.filter((l) => l.all_done).map((l) => l.n);
+      openScopeBlock += `Open scope: ${e.parent_id} not completed — ${k} IN-SCOPE line${k === 1 ? '' : 's'} unticked; close never ticks them:\n`;
+      for (const l of items) {
+        openScopeBlock += `  ${l.n}. ${shortScope(l.text)} — ${l.ids.length ? l.ids.map((i) => `${i.id}: ${i.state ?? `not in ${sprintId}`}`).join(', ') : 'names no item'}\n`;
+      }
+      openScopeBlock += '  Ask the owner which lines are built, then tick exactly those:\n' +
+        `    node .cleargate/scripts/tick_epic_scope.mjs ${e.parent_id} --named-done  # ticks ${named.length ? named.join(', ') : 'no line'}\n` +
+        `    node .cleargate/scripts/tick_epic_scope.mjs ${e.parent_id} --lines N,N\n`;
+    }
+    if (openScopeEpics.length > 0) {
+      openScopeBlock += 'The ack pass completes an epic once all its IN-SCOPE lines are ticked, and commits the ticked file.\n';
+    }
+    // CR-146: cards the owner is asked to archive or keep; read-only, never halts close.
+    let flashcardsBlock = '';
+    try {
+      const fb = reviewBlock({ repoRoot: REPO_ROOT, sprintId, sprintDir, env: process.env });
+      flashcardsBlock = fb.text;
+      for (const w of fb.warnings) process.stderr.write(`Warning: ${w}\n`);
+    } catch (err) {
+      flashcardsBlock = `Flashcards: could not read (${/** @type {Error} */ (err).message})\n`;
+    }
+    process.stdout.write(
+      `\n${reportBasename} found at ${reportFileForCheck}\n` +
+      unprovenLine +
+      openScopeBlock +
+      flashcardsBlock +
+      'Review the report, then confirm close by re-running with --assume-ack\n' +
+      '--assume-ack is refused unless CLEARGATE_CI_ACK=1 (enforcement §12.3).\n' +
+      `${finishLine}\n` +
+      `${checklistLine}\n`
+    );
+    process.exit(0);
+  }
+
+  // ── Ack-pass writes (STORY-065-06 R2, R3, R6) ────────────────────────────
+  // Only here, after the ack check: never in the no-flag pass.
+  {
+    atomicWriteString(path.join(sprintDir, 'unproven.json'), JSON.stringify(unprovenItems, null, 2) + '\n');
+    for (const u of unprovenItems) {
+      try {
+        const f = findItemFile(REPO_ROOT, u.id);
+        if (!f) continue;
+        const raw = fs.readFileSync(f, 'utf8');
+        const next = setFrontmatterKeys(raw, { carry_over: 'true', proof_pending: u.tier });
+        if (next !== null) atomicWriteString(f, next);
+      } catch (err) {
+        process.stderr.write(`Warning: could not mark ${u.id} carry_over/proof_pending: ${/** @type {Error} */ (err).message}\n`);
+      }
+    }
+    if (unprovenItems.length > 0) {
+      process.stdout.write(`Ack pass: ${unprovenItems.length} unproven item(s) recorded in unproven.json and left open.\n`);
+    }
+    try {
+      const rf = reportFilename(sprintDir, sprintId, { forRead: true });
+      // CR-156: the verdict stamp is written after the close event, with the final report.
+      if (fs.existsSync(rf)) record(rf); // the Reporter wrote it; the finish commits it
+    } catch (err) {
+      process.stderr.write(`Warning: could not record the report: ${/** @type {Error} */ (err).message}\n`);
+    }
+    try { // CR-142: epic files tick_epic_scope.mjs changed at Gate 4; the finish commits them (P3).
+      const ticks = path.join(sprintDir, '.scope-ticks');
+      if (fs.existsSync(ticks)) { record(ticks); let k = 0;
+        for (const rel of fs.readFileSync(ticks, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)) {
+          if (!/^\.cleargate\/delivery\/pending-sync\/EPIC-[^/]+\.md$/.test(rel)) { process.stderr.write(`Warning: .scope-ticks line ignored (not a pending-sync epic): ${rel}\n`); continue; }
+          record(path.join(REPO_ROOT, rel)); k++; }
+        if (k > 0) process.stdout.write(`Ack pass: recorded ${k} epic file(s) ticked by tick_epic_scope.mjs for the finish.\n`); }
+    } catch (err) { process.stderr.write(`Warning: could not read .scope-ticks: ${/** @type {Error} */ (err).message}\n`); }
+    try { // CR-146: flashcards.mjs archive/keep at Gate 4 edit these; the finish commits them.
+      const fp = flashcardPaths(REPO_ROOT, process.env);
+      const present = [fp.cards, fp.archive].filter((f) => fs.existsSync(f));
+      for (const f of present) record(f);
+      if (present.length > 0) process.stdout.write(`Ack pass: recorded ${present.map((f) => path.basename(f)).join(', ')} for the finish.\n`);
+    } catch (err) { process.stderr.write(`Warning: could not record flashcard files: ${/** @type {Error} */ (err).message}\n`); }
+  }
+
+  // ── Step 5: Flip sprint_status to "Completed" ────────────────────────────
+  process.stdout.write('Step 5: flipping sprint_status to "Completed"...\n');
+  const now = new Date().toISOString();
+  const eventsFile = path.join(sprintDir, 'events.jsonl');
+  const wasCompleted = state.sprint_status === 'Completed';
+  let closedBefore = wasCompleted;
+  if (fs.existsSync(eventsFile)) {
+    // BUG-141: record the flip as a `sprint` event, then state.json is fold(events) so
+    // validate_state sees no drift. A re-run on an already-Completed sprint appends nothing.
+    const priorEvents = readEvents(eventsFile);
+    const already = priorEvents.some((e) => e.kind === 'sprint' && e.sprint_status === 'Completed');
+    closedBefore = wasCompleted || already;
+    if (!already) {
+      appendEvent(eventsFile, {
+        ts: now,
+        sprint_id: sprintId,
+        sprint_status: 'Completed',
+        story_id: null,
+        from: null,
+        to: null,
+        actor: 'close_sprint',
+        run_id: `close-${sprintId}-${now}`,
+        kind: 'sprint',
+        // CR-156: a state that was Completed with no event is a close from before close events.
+        ...(wasCompleted ? {} : { reason: FIRST_CLOSE }),
+      });
+      record(eventsFile); // BUG-140: the append is a close write
+    }
+    atomicWrite(stateFile, foldEvents(readEvents(eventsFile)));
+  } else {
+    state.sprint_status = 'Completed';
+    state.last_action = `close_sprint: sprint ${sprintId} completed`;
+    state.updated_at = now;
+    atomicWrite(stateFile, state);
+  }
+  process.stdout.write(`sprint_status flipped to "Completed" at ${now}\n`);
+  // CR-156: the final report, from the recorded close. Step 7.8 commits and merges it.
+  {
+    const closedState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    try {
+      if (reportBodyStdin) { // the body arrived after Step 3 ran
+        const { fillReportTables } = await import('./lib/escapes.mjs');
+        fillReportTables({ sprintId, sprintDir, sprintRunsDir: process.env.CLEARGATE_SPRINT_RUNS_DIR ? path.resolve(process.env.CLEARGATE_SPRINT_RUNS_DIR) : path.dirname(sprintDir), state: closedState, repoRoot: REPO_ROOT });
+      }
+      const done = await updateReport({ repoRoot: REPO_ROOT, sprintDir, sprintId, state: closedState, pass: 'final', judged, rerun: closedBefore });
+      if (done.status !== 'no-report') record(done.file);
+      if (done.status === 'updated') process.stdout.write(`Step 5: final report written to ${path.basename(done.file)}.\n`);
+    } catch (err) {
+      process.stderr.write(
+        `close_sprint: Step 5 FAILED: the final report could not be written: ${/** @type {Error} */ (err).message}\n` +
+        '  sprint_status is already Completed. Fix the cause, then re-run the ack pass: it finishes the report and the close.\n'
+      );
+      process.exit(1);
+    }
+  }
+  // STORY-066-17 (S27): close clears the sentinel init set. Atomic; never creates the file.
+  // Runs before Step 7.8, so the close commit happens with no active sprint (D-9).
+  {
+    const activePath = path.join(REPO_ROOT, '.cleargate', 'sprint-runs', '.active');
+    if (!closeOwnsRepo) {
+      process.stdout.write(`Step 5: .active left as is (sprint dir is not ${ownSprintDir}).\n`);
+    } else if (!fs.existsSync(activePath)) {
+      process.stdout.write(`Step 5: no .active at ${activePath}; nothing to clear.\n`);
+    } else {
+      const was = fs.readFileSync(activePath, 'utf8').trim();
+      if (was === sprintId) {
+        atomicWriteString(activePath, '');
+        process.stdout.write(`Step 5: .active cleared (was ${sprintId})\n`);
+      } else if (was === '') {
+        process.stdout.write('Step 5: .active is already empty.\n');
+      } else {
+        process.stdout.write(`Step 5: .active left as is (reads ${was}, not ${sprintId}).\n`);
+      }
+    }
+  }
+
+  // ── Step 6: Invoke suggest_improvements.mjs unconditionally ───────────────
+  process.stdout.write('Step 6: running suggest_improvements.mjs...\n');
+  try {
+    invokeScript('suggest_improvements.mjs', [sprintId], {
+      CLEARGATE_STATE_FILE: stateFile,
+      CLEARGATE_SPRINT_DIR: sprintDir,
+    });
+  } catch (err) {
+    // suggest_improvements failure is non-fatal — log but do not abort
+    process.stderr.write(`Warning: suggest_improvements.mjs failed: ${/** @type {Error} */ (err).message}\n`);
+    process.stderr.write('Sprint is still marked Completed; improvement suggestions may be incomplete.\n');
+  }
+
+  // ── Step 6.5: Run sprint_trends.mjs (stub — full impl deferred to CR-027) ──
+  if (process.env.CLEARGATE_SKIP_SPRINT_TRENDS !== '1') {
+    process.stdout.write('Step 6.5: running sprint_trends.mjs (stub)...\n');
+    try {
+      invokeScript('sprint_trends.mjs', [sprintId], {
+        CLEARGATE_STATE_FILE: stateFile,
+        CLEARGATE_SPRINT_DIR: sprintDir,
+      });
+    } catch (err) {
+      // Non-fatal — sprint stays Completed; trends are advisory only.
+      process.stderr.write(`Step 6.5 warning: sprint_trends.mjs failed: ${/** @type {Error} */ (err).message}\n`);
+    }
+  }
+
+  // ── Step 6.6: Skill-candidate detection (folds into suggest_improvements.mjs) ──
+  if (process.env.CLEARGATE_SKIP_SKILL_CANDIDATES !== '1') {
+    process.stdout.write('Step 6.6: scanning for skill candidates...\n');
+    try {
+      invokeScript('suggest_improvements.mjs', [sprintId, '--skill-candidates'], {
+        CLEARGATE_STATE_FILE: stateFile,
+        CLEARGATE_SPRINT_DIR: sprintDir,
+      });
+    } catch (err) {
+      process.stderr.write(`Step 6.6 warning: skill-candidate scan failed: ${/** @type {Error} */ (err).message}\n`);
+    }
+  }
+
+  // ── Step 6.7: FLASHCARD cleanup pass (folds into suggest_improvements.mjs) ──
+  if (process.env.CLEARGATE_SKIP_FLASHCARD_CLEANUP !== '1') {
+    process.stdout.write('Step 6.7: scanning FLASHCARD.md for cleanup candidates...\n');
+    try {
+      invokeScript('suggest_improvements.mjs', [sprintId, '--flashcard-cleanup'], {
+        CLEARGATE_STATE_FILE: stateFile,
+        CLEARGATE_SPRINT_DIR: sprintDir,
+      });
+    } catch (err) {
+      process.stderr.write(`Step 6.7 warning: FLASHCARD cleanup scan failed: ${/** @type {Error} */ (err).message}\n`);
+    }
+  }
+
+  // ── Step 7: Auto-push per-artifact status updates to MCP ─────────────────
+  // Runs after Gate 4 ack succeeds. Non-fatal: sprint stays Completed on failure.
+  process.stdout.write('Step 7: pushing per-artifact status updates to MCP...\n');
+  try {
+    const cliBin = resolveCliBin(REPO_ROOT);
+    if (cliBin !== null) {
+      // cleargate sync work-items takes ZERO positional args (verified cli.ts:592-598).
+      // CR-021 §3.2.3 spec shows a sprint-id arg — that is spec drift; drop it.
+      tracked(() => execSync(`node ${JSON.stringify(cliBin)} sync work-items`, {
+        stdio: 'inherit',
+        env: process.env,
+        timeout: 30000,
+      }));
+      process.stdout.write('Step 7 passed: work-item statuses synced.\n');
+    } else {
+      process.stdout.write('Step 7 skipped: CLI binary not found (non-fatal).\n');
+    }
+  } catch (err) {
+    // Non-fatal — sprint stays Completed; sync can be retried manually
+    process.stderr.write(`Step 7 warning: sync work-items failed: ${/** @type {Error} */ (err).message}\n`);
+    process.stderr.write('Run `cleargate sync work-items` manually to retry.\n');
+  }
+
+  // ── Step 7.4: MCP push of sprint plan + report ───────────────────────────────
+  // CR-064: mcp push sprint plan + report
+  // Runs after Step 7 (work-item sync) and BEFORE Step 7.5 (CR-063 wiki ingest).
+  // Per SDR-locked ordering: MCP push first, wiki ingest second (CR-064 §0.5 Q4 accepted).
+  // Non-fatal on failure: sprint stays Completed. MCP push can be retried manually.
+  process.stdout.write('Step 7.4: pushing sprint plan + report to MCP...\n');
+  try {
+    const cliBin74 = resolveCliBin(REPO_ROOT);
+    if (cliBin74 !== null) {
+      // Resolve sprint plan path: prefer archive/, fall back to pending-sync/
+      const deliveryBase = path.join(REPO_ROOT, '.cleargate', 'delivery');
+      const archiveDir = path.join(deliveryBase, 'archive');
+      const pendingDir = path.join(deliveryBase, 'pending-sync');
+      let planPath = null;
+      for (const dir of [archiveDir, pendingDir]) {
+        if (!fs.existsSync(dir)) continue;
+        const match = fs.readdirSync(dir).find(
+          (f) => f.startsWith(sprintId + '_') && f.endsWith('.md'),
+        );
+        if (match) { planPath = path.join(dir, match); break; }
+      }
+      if (planPath && fs.existsSync(planPath)) {
+        try {
+          tracked(() => execSync(`node ${JSON.stringify(cliBin74)} push ${JSON.stringify(planPath)}`, {
+            stdio: 'inherit',
+            env: process.env,
+            timeout: 60000,
+          }));
+          process.stdout.write('Step 7.4a passed: sprint plan pushed to MCP.\n');
+        } catch (err74a) {
+          process.stderr.write(`Step 7.4a warning: sprint plan push failed: ${/** @type {Error} */ (err74a).message}\n`);
+        }
+      } else {
+        process.stdout.write('Step 7.4a skipped: sprint plan file not found.\n');
+      }
+      // Resolve sprint report path: reuses reportFile resolved via legacy-fallback in Step 4
+      if (reportFile && fs.existsSync(reportFile)) {
+        try {
+          tracked(() => execSync(`node ${JSON.stringify(cliBin74)} push ${JSON.stringify(reportFile)}`, {
+            stdio: 'inherit',
+            env: process.env,
+            timeout: 60000,
+          }));
+          process.stdout.write('Step 7.4b passed: sprint report pushed to MCP.\n');
+        } catch (err74b) {
+          process.stderr.write(`Step 7.4b warning: sprint report push failed: ${/** @type {Error} */ (err74b).message}\n`);
+        }
+      } else {
+        process.stdout.write('Step 7.4b skipped: sprint report file not found (legacy sprint or report not yet written).\n');
+      }
+    } else {
+      process.stdout.write('Step 7.4 skipped: CLI binary not found (non-fatal).\n');
+    }
+  } catch (err) {
+    // Non-fatal — sprint stays Completed; MCP push can be retried manually
+    process.stderr.write(`Step 7.4 warning: MCP push failed: ${/** @type {Error} */ (err).message}\n`);
+    process.stderr.write('Run `cleargate push <plan-or-report-path>` manually to retry.\n');
+  }
+
+  // ── Step 7.5: wiki ingest sprint report ──────────────────────────────────
+  // CR-063: wiki ingest sprint report
+  // Runs after Step 7 (MCP sync). Non-fatal: sprint stays Completed on failure.
+  // CR-064 (Wave 3) inserts its MCP-push step at Step 7.4, immediately before this anchor.
+  process.stdout.write('Step 7.5: ingesting sprint report into wiki...\n');
+  try {
+    const cliBin = resolveCliBin(REPO_ROOT);
+    if (cliBin !== null) {
+      // Resolve report path using the same legacy-fallback rule as Step 4
+      // (SPRINT-NN_REPORT.md preferred; fall back to REPORT.md for legacy sprints)
+      const reportPath = reportFile; // reportFile is already resolved via legacy-fallback in Step 4
+      if (fs.existsSync(reportPath)) {
+        tracked(() => execSync(`node ${JSON.stringify(cliBin)} wiki ingest ${JSON.stringify(reportPath)}`, {
+          stdio: 'inherit',
+          env: process.env,
+          timeout: 60000,
+        }));
+        process.stdout.write('Step 7.5 passed: sprint report ingested into wiki.\n');
+      } else {
+        process.stdout.write('Step 7.5 skipped: report file not found (legacy sprint or report not yet written).\n');
+      }
+    } else {
+      process.stdout.write('Step 7.5 skipped: CLI binary not found (non-fatal).\n');
+    }
+  } catch (err) {
+    // Non-fatal — sprint stays Completed; ingest can be retried manually
+    process.stderr.write(`Step 7.5 warning: wiki ingest sprint report failed: ${/** @type {Error} */ (err).message}\n`);
+    process.stderr.write('Run `cleargate wiki ingest <report-path>` manually to retry.\n');
+  }
+
+  // ── Step 7.8: Finish — commit, merge sprint→main, verify, branch (STORY-066-17) ──
+  // After Step 7.5 and before Step 8; nothing after it writes tracked files (Step 8 only prints).
+  let finishItem7;
+  if (finishPlan === null) {
+    const reason = finishSkip ?? 'Step 2.8 produced no finish plan';
+    process.stdout.write(`Step 7.8 skipped: ${reason}.\n`);
+    finishItem7 = `Finish: skipped at Step 7.8 (${reason})`;
+  } else {
+    process.stdout.write(
+      `Step 7.8: finishing — commit close artefacts, merge ${finishPlan.sprintBranch} into main...\n`
+    );
+    // BUG-159: plus the closing sprint's own run directory (markers and sentinels excluded).
+    const recordPaths = sprintRecordPaths(finishPlan.root, path.posix.join('.cleargate', 'sprint-runs', sprintId));
+    const fin = runFinish(finishPlan, { sprintId, paths: [...written, ...recordPaths.filter((p) => !written.has(p))] });
+    for (const l of fin.lines) process.stdout.write(`${l}\n`);
+    for (const w of fin.warnings) process.stderr.write(`Step 7.8 warning: ${w}\n`);
+    if (!fin.ok) {
+      process.stderr.write(
+        'close_sprint: Step 7.8 FAILED:\n' +
+        fin.errors.map((e) => `  ${e}\n`).join('') +
+        '  sprint_status is already Completed. Fix the cause, then re-run the ack pass: ' +
+        'Steps 5 and 7.8 finish what is left.\n'
+      );
+      process.exit(1);
+    }
+    finishItem7 = fin.keptAt
+      ? `Finish: done at Step 7.8. After leaving ${fin.keptAt}: git branch -d ${finishPlan.sprintBranch}`
+      : fin.kept
+        ? `Finish: done at Step 7.8. ${finishPlan.sprintBranch} kept (asked): git branch -d ${finishPlan.sprintBranch} when done`
+        : 'Finish: done at Step 7.8';
+  }
+
+  // ── Step 8: Verbose post-close handoff list ───────────────────────────────
+  // Prints 7 explicit next-step items to stdout (CR-022 §3 M4; item 7 STORY-066-17).
+  {
+    const sprintNumMatch = /^SPRINT-(\d{2,3})$/.exec(sprintId);
+    const nextSprintNum = sprintNumMatch
+      ? String(parseInt(sprintNumMatch[1], 10) + 1).padStart(sprintNumMatch[1].length, '0')
+      : null;
+    const nextSprintId = nextSprintNum ? `SPRINT-${nextSprintNum}` : '<next-sprint-id>';
+    const reportBasename = path.basename(reportFile);
+    const suggestionsPath = path.join(sprintDir, 'improvement-suggestions.md');
+
+    process.stdout.write(`\n${sprintId} closed. Next steps:\n`);
+    process.stdout.write(`  1. Review ${reportBasename}\n`);
+    process.stdout.write(
+      `  2. Review improvement-suggestions.md (sections: Decisions / Suggestions / Skill Candidates / FLASHCARD Cleanup)\n`,
+    );
+    process.stdout.write(
+      `  3. Approve or reject Skill Candidates → run /improve or cleargate skill create <name>\n`,
+    );
+    process.stdout.write(
+      `  4. Approve or reject FLASHCARD cleanup entries → node .cleargate/scripts/flashcards.mjs archive|keep --sprint ${sprintId} --cards <hash,...>\n`,
+    );
+    process.stdout.write(
+      `  5. Push approved status changes to MCP if Step 7 warned (\`cleargate sync work-items\`)\n`,
+    );
+    process.stdout.write(
+      `  6. Initialize next sprint: \`cleargate sprint init ${nextSprintId} --stories <ids>\`\n`,
+    );
+    process.stdout.write(`  7. ${finishItem7}\n`);
+
+    // Surface artifact paths for convenience
+    process.stdout.write(`\nArtifacts:\n`);
+    process.stdout.write(`  report:               ${reportFile}\n`);
+    process.stdout.write(`  improvement-suggestions: ${suggestionsPath}\n`);
+  }
+}
+
+await main();

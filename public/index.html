@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exit on Three — Sector 8: Lockdown</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <canvas id="scene" aria-label="Sector 8 3D Facility Viewport"></canvas>
+  <div id="crosshair" aria-hidden="true"></div>
+
+  <!-- Live HUD -->
+  <header id="hud-top" class="hud-bar hidden">
+    <div class="hud-group">
+      <span id="room-badge" class="pill pill-accent">Intake</span>
+      <span id="diff-badge" class="pill">Medium</span>
+      <span id="room-code-badge" class="pill mono">------</span>
+      <button id="copy-link-btn" class="btn-chip" type="button" title="Copy room invite link">Copy Link</button>
+    </div>
+    <div class="hud-group">
+      <span id="timer" class="pill mono" aria-label="Elapsed time">00:00</span>
+      <button id="drawer-btn" class="btn-chip" type="button">Clues <kbd>Tab</kbd></button>
+      <button id="controls-btn" class="btn-chip" type="button">Keys</button>
+      <button id="unstuck-btn" class="btn-chip" type="button" title="Snap back to room spawn">Unstuck <kbd>U</kbd></button>
+      <button id="mute-btn" class="btn-chip" type="button" aria-pressed="false">SFX <kbd>M</kbd></button>
+    </div>
+  </header>
+
+  <section id="objective-bar" class="hud-objective hidden" aria-live="polite">
+    <span id="objective-text"></span>
+  </section>
+
+  <aside id="lever-banner" class="lever-banner hidden" aria-live="assertive">
+    <span id="lever-banner-text"></span>
+    <div class="lever-progress"><div id="lever-progress-fill"></div></div>
+  </aside>
+
+  <aside id="airlock-banner" class="airlock-banner hidden" aria-live="assertive">
+    <div class="airlock-row">
+      <span id="airlock-banner-text">Airlock armed! Ready to launch together (2s hold).</span>
+      <button id="airlock-ready-btn" class="btn-primary" type="button">Ready for Launch</button>
+    </div>
+    <div class="lever-progress"><div id="airlock-progress-fill"></div></div>
+  </aside>
+
+  <aside id="roster" class="hud-roster hidden" aria-label="Team roster"></aside>
+
+  <aside id="station-dock" class="hud-dock hidden" aria-label="Room stations">
+    <div class="dock-title">Stations</div>
+    <div id="station-list" class="dock-list"></div>
+  </aside>
+
+  <div id="interact-prompt" class="interact-prompt hidden" role="status">
+    <button id="interact-btn" class="btn-primary" type="button">
+      <span id="interact-label">Inspect</span> <kbd>E</kbd>
+    </button>
+    <button id="ping-btn" class="btn-chip" type="button">Ping <kbd>Q</kbd></button>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <div id="controls-overlay" class="controls-overlay hidden" role="region" aria-label="Controls reference">
+    <div class="controls-grid">
+      <span><kbd>WASD</kbd> / Arrows</span><span>Move</span>
+      <span>Click + Drag</span><span>Look around</span>
+      <span><kbd>L</kbd></span><span>Toggle FPS mouse look</span>
+      <span><kbd>E</kbd> or Click</span><span>Interact (&le; 3.6m)</span>
+      <span><kbd>Q</kbd> or Right-Click</span><span>3D Ping (6s)</span>
+      <span><kbd>Tab</kbd></span><span>Clue Drawer &amp; Notes</span>
+      <span><kbd>U</kbd></span><span>Unstuck snap-back</span>
+      <span><kbd>M</kbd></span><span>Mute SFX</span>
+    </div>
+  </div>
+
+  <!-- Lobby Modal -->
+  <dialog id="lobby-dialog" aria-labelledby="lobby-title">
+    <div class="modal-card modal-lobby">
+      <p class="eyebrow">Sector 8: Lockdown</p>
+      <h1 id="lobby-title">Exit on Three</h1>
+      <p class="subtitle">One team. One way out. Open alongside your call — no mic or downloads needed.</p>
+
+      <div id="lobby-entry">
+        <label class="field">
+          <span>Your nickname</span>
+          <input id="nickname-input" type="text" maxlength="24" placeholder="e.g. Alex" autocomplete="nickname" autofocus>
+        </label>
+
+        <div class="lobby-actions">
+          <button id="create-room-btn" class="btn-primary" type="button">Create New Room</button>
+          <span class="or-divider">or</span>
+          <form id="join-form" class="join-inline">
+            <input id="room-code-input" type="text" maxlength="10" placeholder="ROOM CODE" class="mono uppercase" aria-label="Room code">
+            <button id="join-room-btn" class="btn-secondary" type="submit">Join</button>
+          </form>
+        </div>
+        <p id="lobby-error" class="form-error" role="alert"></p>
+      </div>
+
+      <div id="lobby-waiting" class="hidden">
+        <div class="room-share-box">
+          <div>
+            <div class="label-sm">Room Code</div>
+            <div id="lobby-room-code" class="code-display mono">------</div>
+          </div>
+          <button id="lobby-copy-btn" class="btn-secondary" type="button">Copy Invite Link</button>
+        </div>
+
+        <div class="diff-picker" role="group" aria-label="Select difficulty">
+          <div class="label-sm">Difficulty</div>
+          <div class="diff-buttons">
+            <button type="button" class="diff-btn" data-diff="easy">Easy</button>
+            <button type="button" class="diff-btn" data-diff="medium">Medium</button>
+            <button type="button" class="diff-btn" data-diff="hard">Hard</button>
+          </div>
+          <p id="diff-summary" class="diff-summary muted"></p>
+        </div>
+
+        <div id="lobby-player-list" class="lobby-players"></div>
+        <p class="hint-line">Starts automatically when everyone present is ready (minimum 2 players).</p>
+        <div class="lobby-ready-row">
+          <button id="ready-btn" class="btn-primary" type="button">I'm Ready</button>
+          <span id="ready-status" class="muted"></span>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Clue Viewer Modal -->
+  <dialog id="clue-dialog" closedby="any" aria-labelledby="clue-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h1 id="clue-title">Clue</h1>
+        <form method="dialog"><button class="btn-close" value="close" aria-label="Close">✕</button></form>
+      </div>
+      <div id="clue-body" class="clue-body"></div>
+      <div id="clue-meta" class="muted small"></div>
+      <div class="modal-foot">
+        <button id="clue-share-btn" class="btn-accent hidden" type="button">Share Across Glass</button>
+        <button id="clue-ping-btn" class="btn-secondary" type="button">Ping Location</button>
+        <form method="dialog"><button class="btn-primary" value="close" autofocus>Done</button></form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Puzzle Modal -->
+  <dialog id="puzzle-dialog" closedby="any" aria-labelledby="puzzle-title">
+    <div class="modal-card modal-puzzle">
+      <div class="modal-head">
+        <h1 id="puzzle-title">Terminal</h1>
+        <form method="dialog"><button class="btn-close" value="close" aria-label="Close">✕</button></form>
+      </div>
+      <p id="puzzle-prompt" class="subtitle"></p>
+      <div id="puzzle-collab" class="collab-badge hidden"></div>
+      <div id="puzzle-content"></div>
+
+      <div id="puzzle-hints" class="hint-box hidden">
+        <div class="hint-head">
+          <span class="label-sm">Private Hints (only you see these)</span>
+          <button id="hint-btn" class="btn-chip" type="button">Show Hint (0/3)</button>
+        </div>
+        <div id="hint-list" class="hint-list"></div>
+      </div>
+
+      <p id="puzzle-feedback" class="form-error" role="status"></p>
+      <div class="modal-foot">
+        <form method="dialog"><button class="btn-secondary" value="close">Close</button></form>
+        <button id="puzzle-submit-btn" class="btn-primary" type="button">Submit</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Shared Clue Drawer & Notes -->
+  <dialog id="drawer-dialog" closedby="any" aria-labelledby="drawer-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h1 id="drawer-title">Shared Clue Drawer &amp; Notes</h1>
+        <form method="dialog"><button class="btn-close" value="close" aria-label="Close">✕</button></form>
+      </div>
+      <div class="drawer-grid">
+        <section>
+          <h2 class="section-heading">Clues &amp; Room Seals</h2>
+          <div id="drawer-clues" class="drawer-list"></div>
+        </section>
+        <section>
+          <h2 class="section-heading">Team Notes (Visible Across Glass)</h2>
+          <div id="drawer-notes" class="drawer-notes"></div>
+          <form id="note-form" class="note-form">
+            <input id="note-input" type="text" maxlength="180" placeholder="Post a quick note for teammates..." aria-label="Team note">
+            <button class="btn-primary" type="submit">Send</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Debrief Modal -->
+  <dialog id="debrief-dialog" aria-labelledby="debrief-title">
+    <div class="modal-card modal-debrief">
+      <p id="debrief-eyebrow" class="eyebrow">Sector 8 Cleared</p>
+      <h1 id="debrief-title">You Escaped Together!</h1>
+      <p class="subtitle">The facility bulkheads are open and your team is clear.</p>
+      <div id="debrief-stats" class="stats-grid"></div>
+      <div class="modal-foot debrief-actions">
+        <button id="back-lobby-btn" class="btn-secondary" type="button">Back to Lobby</button>
+        <button id="play-again-btn" class="btn-primary" type="button" autofocus>Play Again</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

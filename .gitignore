@@ -4,3 +4,12 @@ node_modules/
 .env.*
 !.env.example
 *.log
+
+# >>> cleargate >>>
+# Managed by `cleargate init`. Edits inside this block are overwritten;
+# everything outside it is yours and is never touched.
+
+# Per-story git worktrees created by the sprint execution loop. Ephemeral:
+# `git add -A` would otherwise stage one as an embedded git repository.
+.worktrees/
+# <<< cleargate <<<
