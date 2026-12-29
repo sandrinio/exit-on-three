@@ -312,15 +312,24 @@ export function createServer(options = {}) {
   const scenariosDir = path.join(__dirname, 'scenarios');
   const localesDir = path.join(__dirname, 'locales');
 
-  app.use(express.static(publicDir));
-  app.use('/scenarios', express.static(scenariosDir));
-  app.use('/locales', express.static(localesDir));
+  const setStaticHeaders = (res, filePath) => {
+    if (filePath.includes(`${path.sep}vendor${path.sep}`)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    } else {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  };
+
+  app.use(express.static(publicDir, { setHeaders: setStaticHeaders }));
+  app.use('/scenarios', express.static(scenariosDir, { setHeaders: setStaticHeaders }));
+  app.use('/locales', express.static(localesDir, { setHeaders: setStaticHeaders }));
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true, rooms: rooms.size, scenarioId: SCENARIO_ID });
   });
 
   app.get('/r/:code', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 

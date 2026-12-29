@@ -1,4 +1,4 @@
-import { TOGGLE_SYMBOLS, getScenario } from '/scenarios/sector8.js';
+import { TOGGLE_SYMBOLS, getScenario } from '/scenarios/sector8.js?v=ux15';
 
 export function installDialogFallbacks() {
   for (const dialog of document.querySelectorAll('dialog')) {

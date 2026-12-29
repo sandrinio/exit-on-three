@@ -6,11 +6,11 @@ import {
   getScenario,
   getRoomObjectiveKey,
   getRoomInteractables
-} from '/scenarios/sector8.js';
-import { createNetClient, getSavedToken, clearToken, getSavedNickname, saveNickname } from '/net.js';
-import { createWorld } from '/world.js';
-import { createPuzzleUI, installDialogFallbacks } from '/puzzles.js';
-import { sfx, toggleMute } from '/audio.js';
+} from '/scenarios/sector8.js?v=ux15';
+import { createNetClient, getSavedToken, clearToken, getSavedNickname, saveNickname } from '/net.js?v=ux15';
+import { createWorld } from '/world.js?v=ux15';
+import { createPuzzleUI, installDialogFallbacks } from '/puzzles.js?v=ux15';
+import { sfx, toggleMute } from '/audio.js?v=ux15';
 
 const localesRes = await fetch('/locales/en.json');
 const LOCALES = await localesRes.json();

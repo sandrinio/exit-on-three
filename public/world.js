@@ -7,7 +7,7 @@ import {
   getScenario,
   clampToRoom,
   getRoomInteractables
-} from '/scenarios/sector8.js';
+} from '/scenarios/sector8.js?v=ux15';
 
 function makeSignTexture(lines, accent = '#38bdf8', bg = '#0f172a') {
   const canvas = document.createElement('canvas');
