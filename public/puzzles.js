@@ -33,7 +33,7 @@ function buildWavePath(freq, amp, phaseDeg, width = 480, height = 130) {
   return d.trim();
 }
 
-export function createPuzzleUI({ t, send, onFeedback }) {
+export function createPuzzleUI({ t, send, onFeedback, onDrawerOpen }) {
   const clueDialog = document.getElementById('clue-dialog');
   const clueTitle = document.getElementById('clue-title');
   const clueBody = document.getElementById('clue-body');
@@ -541,6 +541,7 @@ export function createPuzzleUI({ t, send, onFeedback }) {
     toggleDrawer() {
       if (drawerDialog.open) drawerDialog.close();
       else {
+        onDrawerOpen?.();
         renderDrawer();
         drawerDialog.showModal();
       }

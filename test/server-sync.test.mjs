@@ -92,9 +92,17 @@ test('Easy difficulty + Lobby set_seed sync + Play Again rotates seed and invali
 
     alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_intake_keypad', answer: pin1 });
     await alice.waitFor((m) => m.type === 'puzzle_result' && m.puzzleId === 'puzzle_intake_keypad' && m.ok === true);
-    await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'split_labs');
+    const splitEv = await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'split_labs');
+    assert.equal(splitEv.event.solvedCount, 1);
+    assert.equal(splitEv.event.totalCount, 1);
+    assert.equal(splitEv.event.by, 'Alice');
+    assert.equal(splitEv.event.puzzleShortKey, 'puzzle.intake_keypad.short');
 
     alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_a_panel', answer: sc1.puzzles.puzzle_lab_a_panel.solution });
+    const labSolved = await bob.waitFor((m) => m.type === 'state' && m.event?.kind === 'puzzle_solved' && m.event?.puzzleId === 'puzzle_lab_a_panel');
+    assert.equal(labSolved.event.solvedCount, 1);
+    assert.equal(labSolved.event.totalCount, 2);
+    assert.equal(labSolved.event.by, 'Alice');
     bob.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_b_panel', answer: sc1.puzzles.puzzle_lab_b_panel.solution });
     await alice.waitFor((m) => m.type === 'state' && m.state.levers.lever_lab_a.unlocked && m.state.levers.lever_lab_b.unlocked);
 
@@ -102,9 +110,16 @@ test('Easy difficulty + Lobby set_seed sync + Play Again rotates seed and invali
     bob.send({ type: 'lever_arm', leverId: 'lever_lab_b' });
     const escaped = await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'escaped');
     assert.equal(escaped.state.seed, 'RACE99');
+    assert.equal(escaped.event.difficulty, 'easy');
 
-    // Play Again rotates to a brand-new seed
+    // UX-07: Single player voting play_again does NOT yank teammates out of Debrief
     alice.send({ type: 'play_again' });
+    const voted = await bob.waitFor((m) => m.type === 'state' && m.event?.kind === 'replay_vote');
+    assert.equal(voted.state.phase, 'escaped');
+    assert.equal(voted.state.players.find((p) => p.nickname === 'Alice')?.replayVote, 'play_again');
+
+    // Second player votes play_again -> rotates to a brand-new seed together
+    bob.send({ type: 'play_again' });
     const round2 = await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'playing' && m.state.seed !== 'RACE99');
     const sc2 = getScenario('easy', round2.state.seed);
     const pin2 = sc2.puzzles.puzzle_intake_keypad.solution;
@@ -305,6 +320,84 @@ test('split scaling N = 18, 19th rejection, reconnect, and Solo Practice guards'
     await Promise.all(clients.map((c) => c.close()));
     if (recon) await recon.close();
     if (solo) await solo.close();
+    await srv.close();
+  }
+});
+
+test('UX-08 leave_room destroys empty lobby', async () => {
+  const { srv, port } = await startTestServer();
+  const alice = await openClient(port);
+  const charlie = await openClient(port);
+  try {
+    alice.send({ type: 'create_room', nickname: 'Alice', difficulty: 'easy' });
+    const wa = await alice.waitFor((m) => m.type === 'welcome');
+    alice.send({ type: 'leave_room' });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(srv.rooms.has(wa.roomCode), false);
+
+    charlie.send({ type: 'join_room', roomCode: wa.roomCode, nickname: 'Charlie' });
+    const err = await charlie.waitFor((m) => m.type === 'error');
+    assert.equal(err.key, 'error.room_not_found');
+  } finally {
+    await alice.close();
+    await charlie.close();
+    await srv.close();
+  }
+});
+
+test('UX-07 back_to_lobby vote wins over play_again & disconnect resolves remaining vote', async () => {
+  const { srv, port } = await startTestServer();
+  const alice = await openClient(port);
+  const bob = await openClient(port);
+  try {
+    alice.send({ type: 'create_room', nickname: 'Alice', difficulty: 'easy' });
+    const w2 = await alice.waitFor((m) => m.type === 'welcome');
+    const sc = getScenario('easy', w2.state.seed);
+    bob.send({ type: 'join_room', roomCode: w2.roomCode, nickname: 'Bob' });
+    await bob.waitFor((m) => m.type === 'welcome');
+
+    alice.send({ type: 'set_ready', ready: true });
+    bob.send({ type: 'set_ready', ready: true });
+    await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'playing');
+
+    alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_intake_keypad', answer: sc.puzzles.puzzle_intake_keypad.solution });
+    await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'split_labs');
+    alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_a_panel', answer: sc.puzzles.puzzle_lab_a_panel.solution });
+    bob.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_b_panel', answer: sc.puzzles.puzzle_lab_b_panel.solution });
+    await alice.waitFor((m) => m.type === 'state' && m.state.levers.lever_lab_a.unlocked && m.state.levers.lever_lab_b.unlocked);
+    alice.send({ type: 'lever_arm', leverId: 'lever_lab_a' });
+    bob.send({ type: 'lever_arm', leverId: 'lever_lab_b' });
+    await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'escaped');
+
+    alice.send({ type: 'play_again' });
+    await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'replay_vote' && m.state.seed === w2.state.seed);
+    await bob.waitFor((m) => m.type === 'state' && m.event?.kind === 'replay_vote' && m.state.seed === w2.state.seed);
+    bob.send({ type: 'back_to_lobby' });
+    const backLobby = await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'lobby' && m.state.seed !== w2.state.seed);
+    assert.notEqual(backLobby.state.seed, w2.state.seed);
+
+    // Disconnect resolves remaining replay vote automatically
+    alice.send({ type: 'set_ready', ready: true });
+    bob.send({ type: 'set_ready', ready: true });
+    const p2 = await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'playing' && m.state.seed === backLobby.state.seed);
+    const sc2 = getScenario('easy', p2.state.seed);
+    alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_intake_keypad', answer: sc2.puzzles.puzzle_intake_keypad.solution });
+    await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'split_labs' && m.state.seed === p2.state.seed);
+    alice.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_a_panel', answer: sc2.puzzles.puzzle_lab_a_panel.solution });
+    bob.send({ type: 'puzzle_submit', puzzleId: 'puzzle_lab_b_panel', answer: sc2.puzzles.puzzle_lab_b_panel.solution });
+    await alice.waitFor((m) => m.type === 'state' && m.state.seed === p2.state.seed && m.state.levers.lever_lab_a.unlocked && m.state.levers.lever_lab_b.unlocked);
+    alice.send({ type: 'lever_arm', leverId: 'lever_lab_a' });
+    bob.send({ type: 'lever_arm', leverId: 'lever_lab_b' });
+    await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'escaped' && m.state.seed === p2.state.seed);
+
+    alice.send({ type: 'play_again' });
+    await alice.waitFor((m) => m.type === 'state' && m.event?.kind === 'replay_vote' && m.state.seed === p2.state.seed);
+    await bob.close();
+    const autoRound = await alice.waitFor((m) => m.type === 'state' && m.state.phase === 'playing' && m.state.seed !== p2.state.seed);
+    assert.notEqual(autoRound.state.seed, p2.state.seed);
+  } finally {
+    await alice.close();
+    await bob.close();
     await srv.close();
   }
 });

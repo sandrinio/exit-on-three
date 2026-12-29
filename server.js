@@ -176,6 +176,7 @@ function serializeRoomFor(room, viewer) {
       symbol: p.symbol,
       ready: p.ready,
       airlockReady: p.airlockReady,
+      replayVote: p.replayVote || null,
       wing: p.wing,
       connected: p.connected,
       pose: p.pose
@@ -423,10 +424,38 @@ export function createServer(options = {}) {
     for (const p of room.players.values()) {
       p.ready = startInPlaying;
       p.airlockReady = false;
+      p.replayVote = null;
       p.wing = 'intake';
       p.pose = { x: intake.spawn.x, y: 0, z: intake.spawn.z, yaw: intake.spawn.yaw };
     }
     broadcastRoomState(room, startInPlaying ? { kind: 'toast', key: 'toast.game_started' } : null);
+  }
+
+  function getRoomPuzzleProgress(room, roomId) {
+    let ids;
+    if (roomId === 'lab_a' || roomId === 'lab_b') {
+      ids = ['puzzle_lab_a_panel', 'puzzle_lab_b_panel'].filter((id) => room.scenario.puzzles[id]);
+    } else if (roomId === 'core') {
+      ids = ['puzzle_core_power', 'puzzle_core_timeline', 'puzzle_core_waveform', 'puzzle_core_quiz'].filter(
+        (id) => room.scenario.puzzles[id]
+      );
+    } else {
+      ids = Object.values(room.scenario.puzzles)
+        .filter((p) => p.roomId === roomId)
+        .map((p) => p.id);
+    }
+    const solvedCount = ids.filter((id) => room.puzzles[id]?.solved).length;
+    return { solvedCount, totalCount: ids.length };
+  }
+
+  function maybeAdvanceReplay(room) {
+    if (room.phase !== 'escaped') return false;
+    const connected = [...room.players.values()].filter((p) => p.connected);
+    if (connected.length === 0) return false;
+    if (!connected.every((p) => p.replayVote)) return false;
+    const anyLobby = connected.some((p) => p.replayVote === 'back_to_lobby');
+    resetRoomToRound(room, !anyLobby);
+    return true;
   }
 
   function moveTeamToRoom(room, targetRoomId) {
@@ -517,7 +546,7 @@ export function createServer(options = {}) {
       room.airlock.launchAt = 0;
       const prevMs = (room.splits.intakeMs || 0) + (room.splits.labsMs || 0) + (room.splits.coreMs || 0);
       room.splits.airlockMs = Math.max(0, doneAt - (room.startedAt || doneAt) - prevMs);
-      broadcastRoomState(room, { kind: 'escaped', key: 'toast.escaped' });
+      broadcastRoomState(room, { kind: 'escaped', key: 'toast.escaped', difficulty: room.difficulty, by: null });
     }, airlockHoldMs);
     room.airlockTimer.unref?.();
     broadcastRoomState(room, { kind: 'airlock_countdown', launchAt: room.airlock.launchAt });
@@ -601,6 +630,7 @@ export function createServer(options = {}) {
       symbol: slot.symbol,
       ready: false,
       airlockReady: false,
+      replayVote: null,
       wing,
       connected: true,
       ws,
@@ -914,18 +944,27 @@ export function createServer(options = {}) {
           st.solvedAt = Date.now();
           st.solvedBy = player.nickname;
 
+          const baseSolvedMeta = {
+            puzzleId: puzzle.id,
+            puzzleShortKey: puzzle.shortKey,
+            by: player.nickname,
+            symbol: player.symbol,
+            color: player.color
+          };
+
           // Check room progression triggers
           if (puzzle.roomId === 'intake') {
             const intakePuzzles = Object.values(room.scenario.puzzles).filter((p) => p.roomId === 'intake');
             const allIntakeSolved = intakePuzzles.every((p) => room.puzzles[p.id]?.solved);
+            const prog = getRoomPuzzleProgress(room, 'intake');
             sendJson(ws, { type: 'puzzle_result', puzzleId: puzzle.id, ok: true, solvedKey: puzzle.solvedKey });
             if (allIntakeSolved) {
               room.doors.door_intake = true;
               room.splits.intakeMs = st.solvedAt - (room.startedAt || st.solvedAt);
               splitTeamIntoLabs(room);
-              broadcastRoomState(room, { kind: 'split_labs', by: player.nickname });
+              broadcastRoomState(room, { kind: 'split_labs', ...baseSolvedMeta, ...prog });
             } else {
-              broadcastRoomState(room, { kind: 'puzzle_solved', puzzleId: puzzle.id, by: player.nickname, key: puzzle.solvedKey });
+              broadcastRoomState(room, { kind: 'puzzle_solved', ...baseSolvedMeta, ...prog, key: puzzle.solvedKey });
             }
           } else if (puzzle.id === 'puzzle_core_console') {
             room.doors.door_core = true;
@@ -933,19 +972,22 @@ export function createServer(options = {}) {
               0,
               st.solvedAt - (room.startedAt || st.solvedAt) - (room.splits.intakeMs || 0) - (room.splits.labsMs || 0)
             );
+            const prog = getRoomPuzzleProgress(room, 'core');
             moveTeamToRoom(room, 'airlock');
             sendJson(ws, { type: 'puzzle_result', puzzleId: puzzle.id, ok: true, solvedKey: puzzle.solvedKey });
-            broadcastRoomState(room, { kind: 'enter_airlock', by: player.nickname, key: 'toast.enter_airlock' });
+            broadcastRoomState(room, { kind: 'enter_airlock', ...baseSolvedMeta, ...prog, key: 'toast.enter_airlock' });
           } else if (puzzle.id === 'puzzle_airlock_recall') {
             room.airlock.unlocked = true;
+            const prog = getRoomPuzzleProgress(room, 'airlock');
             sendJson(ws, { type: 'puzzle_result', puzzleId: puzzle.id, ok: true, solvedKey: puzzle.solvedKey });
-            broadcastRoomState(room, { kind: 'airlock_unlocked', by: player.nickname, key: 'toast.airlock_unlocked' });
+            broadcastRoomState(room, { kind: 'airlock_unlocked', ...baseSolvedMeta, ...prog, key: 'toast.airlock_unlocked' });
           } else {
             if (puzzle.unlocksLever && room.levers[puzzle.unlocksLever]) {
               room.levers[puzzle.unlocksLever].unlocked = true;
             }
+            const prog = getRoomPuzzleProgress(room, puzzle.roomId);
             sendJson(ws, { type: 'puzzle_result', puzzleId: puzzle.id, ok: true, solvedKey: puzzle.solvedKey });
-            broadcastRoomState(room, { kind: 'puzzle_solved', puzzleId: puzzle.id, by: player.nickname, key: puzzle.solvedKey });
+            broadcastRoomState(room, { kind: 'puzzle_solved', ...baseSolvedMeta, ...prog, key: puzzle.solvedKey });
           }
           break;
         }
@@ -985,11 +1027,11 @@ export function createServer(options = {}) {
 
             if (room.scenario.roomsOrder.includes('core')) {
               moveTeamToRoom(room, 'core');
-              broadcastRoomState(room, { kind: 'enter_core', by: player.nickname, key: 'toast.enter_core' });
+              broadcastRoomState(room, { kind: 'enter_core', by: player.nickname, symbol: player.symbol, color: player.color, key: 'toast.enter_core' });
             } else {
               room.phase = 'escaped';
               room.escapedAt = now;
-              broadcastRoomState(room, { kind: 'escaped', by: player.nickname, key: 'toast.escaped' });
+              broadcastRoomState(room, { kind: 'escaped', by: player.nickname, difficulty: room.difficulty, key: 'toast.escaped' });
             }
           } else {
             const timer = setTimeout(() => {
@@ -1070,15 +1112,40 @@ export function createServer(options = {}) {
           break;
         }
 
-        case 'play_again': {
-          if (room.phase !== 'escaped') return;
-          resetRoomToRound(room, true);
+        case 'leave_room': {
+          if (player.disconnectTimer) {
+            clearTimeout(player.disconnectTimer);
+            player.disconnectTimer = null;
+          }
+          socketMeta.set(ws, { roomCode: null, playerId: null, isAlive: true });
+          if (room.phase === 'lobby') {
+            room.players.delete(player.id);
+            room.tokens.delete(player.token);
+            if (room.players.size === 0) {
+              destroyRoom(room.code);
+            } else {
+              broadcastRoomState(room, { kind: 'player_left', playerId: player.id, nickname: player.nickname });
+              maybeStartGame(room);
+            }
+          } else {
+            player.ws = null;
+            player.connected = false;
+            player.airlockReady = false;
+            player.replayVote = null;
+            broadcastRoomState(room, { kind: 'player_left', playerId: player.id, nickname: player.nickname });
+            evaluateAirlockLaunch(room);
+            maybeAdvanceReplay(room);
+          }
           break;
         }
 
+        case 'play_again':
         case 'back_to_lobby': {
           if (room.phase !== 'escaped') return;
-          resetRoomToRound(room, false);
+          player.replayVote = msg.cancel ? null : msg.type;
+          if (!maybeAdvanceReplay(room)) {
+            broadcastRoomState(room, { kind: 'replay_vote', by: player.nickname, vote: player.replayVote });
+          }
           break;
         }
 
@@ -1102,9 +1169,11 @@ export function createServer(options = {}) {
         if (!player.ws && rooms.has(room.code)) {
           player.connected = false;
           player.airlockReady = false;
+          player.replayVote = null;
           broadcastRoomState(room, { kind: 'player_left', playerId: player.id, nickname: player.nickname });
           maybeStartGame(room);
           evaluateAirlockLaunch(room);
+          maybeAdvanceReplay(room);
         }
       }, disconnectGraceMs);
       player.disconnectTimer.unref?.();

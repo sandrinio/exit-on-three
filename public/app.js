@@ -7,7 +7,7 @@ import {
   getRoomObjectiveKey,
   getRoomInteractables
 } from '/scenarios/sector8.js';
-import { createNetClient } from '/net.js';
+import { createNetClient, getSavedToken, clearToken, getSavedNickname, saveNickname } from '/net.js';
 import { createWorld } from '/world.js';
 import { createPuzzleUI, installDialogFallbacks } from '/puzzles.js';
 import { sfx, toggleMute } from '/audio.js';
@@ -24,6 +24,11 @@ for (const dlg of document.querySelectorAll('dialog')) {
 const lobbyDialog = document.getElementById('lobby-dialog');
 const lobbyEntry = document.getElementById('lobby-entry');
 const lobbyWaiting = document.getElementById('lobby-waiting');
+const inviteEntry = document.getElementById('invite-entry');
+const inviteCodeDisplay = document.getElementById('invite-code-display');
+const inviteJoinBtn = document.getElementById('invite-join-btn');
+const switchStandardBtn = document.getElementById('switch-standard-btn');
+const standardEntry = document.getElementById('standard-entry');
 const nicknameInput = document.getElementById('nickname-input');
 const createRoomBtn = document.getElementById('create-room-btn');
 const soloPracticeBtn = document.getElementById('solo-practice-btn');
@@ -32,6 +37,7 @@ const roomCodeInput = document.getElementById('room-code-input');
 const lobbyError = document.getElementById('lobby-error');
 const lobbyRoomCode = document.getElementById('lobby-room-code');
 const lobbyCopyBtn = document.getElementById('lobby-copy-btn');
+const leaveRoomBtn = document.getElementById('leave-room-btn');
 const lobbyPlayerList = document.getElementById('lobby-player-list');
 const readyBtn = document.getElementById('ready-btn');
 const readyStatus = document.getElementById('ready-status');
@@ -48,6 +54,7 @@ const roomCodeBadge = document.getElementById('room-code-badge');
 const copyLinkBtn = document.getElementById('copy-link-btn');
 const timerEl = document.getElementById('timer');
 const drawerBtn = document.getElementById('drawer-btn');
+const drawerUnreadBadge = document.getElementById('drawer-unread-badge');
 const lookModeBtn = document.getElementById('look-mode-btn');
 const wuLookText = document.getElementById('wu-look-text');
 const controlsBtn = document.getElementById('controls-btn');
@@ -57,6 +64,10 @@ const controlsOverlay = document.getElementById('controls-overlay');
 
 const objectiveBar = document.getElementById('objective-bar');
 const objectiveText = document.getElementById('objective-text');
+const stageBanner = document.getElementById('stage-banner');
+const stageBannerEyebrow = document.getElementById('stage-banner-eyebrow');
+const stageBannerTitle = document.getElementById('stage-banner-title');
+const stageBannerSub = document.getElementById('stage-banner-sub');
 const leverBanner = document.getElementById('lever-banner');
 const leverBannerText = document.getElementById('lever-banner-text');
 const leverProgressFill = document.getElementById('lever-progress-fill');
@@ -99,18 +110,152 @@ function syncPointerUi() {
 const debriefDialog = document.getElementById('debrief-dialog');
 const debriefEyebrow = document.getElementById('debrief-eyebrow');
 const debriefStats = document.getElementById('debrief-stats');
+const debriefVoteStatus = document.getElementById('debrief-vote-status');
 const playAgainBtn = document.getElementById('play-again-btn');
 const backLobbyBtn = document.getElementById('back-lobby-btn');
+const newRoomBtn = document.getElementById('new-room-btn');
+const expiredDialog = document.getElementById('expired-dialog');
+const expiredHomeBtn = document.getElementById('expired-home-btn');
+const expiredCreateBtn = document.getElementById('expired-create-btn');
 
 const pathMatch = window.location.pathname.match(/^\/r\/([A-Za-z0-9]+)/);
-if (pathMatch) roomCodeInput.value = pathMatch[1].toUpperCase();
+let inviteCode = pathMatch ? pathMatch[1].toUpperCase() : null;
+if (inviteCode) roomCodeInput.value = inviteCode;
+
+const savedNick = getSavedNickname();
+if (savedNick) nicknameInput.value = savedNick;
 
 let myPlayerId = null;
 let roomState = null;
 let focusedTarget = null;
 let serverOffsetMs = 0;
 let warmupDismissed = false;
+let autoRejoinCode = null;
+let unreadDrawerCount = 0;
+let rosterCollapsed = false;
+let stageBannerTimer = null;
+let missionCelebrateTimer = null;
+let pendingMissionCelebration = false;
 const warmupDone = { look: false, move: false, ping: false };
+
+function setUnreadDrawer(count) {
+  unreadDrawerCount = Math.max(0, count);
+  drawerUnreadBadge.textContent = unreadDrawerCount > 9 ? '9+' : String(unreadDrawerCount);
+  drawerUnreadBadge.classList.toggle('hidden', unreadDrawerCount === 0);
+  drawerBtn.classList.toggle('has-unread', unreadDrawerCount > 0);
+}
+
+function hideStageBanner() {
+  clearTimeout(stageBannerTimer);
+  stageBannerTimer = null;
+  stageBanner.classList.add('hidden');
+}
+
+function showStageBanner({ variant = 'station', eyebrow = '', title = '', sub = '', durationMs = 2800 }) {
+  clearTimeout(stageBannerTimer);
+  stageBanner.dataset.variant = variant;
+  stageBannerEyebrow.textContent = eyebrow;
+  stageBannerTitle.textContent = title;
+  stageBannerSub.textContent = sub;
+  stageBannerSub.classList.toggle('hidden', !sub);
+  // Restart animation cleanly
+  stageBanner.classList.add('hidden');
+  void stageBanner.offsetWidth;
+  stageBanner.classList.remove('hidden');
+  stageBannerTimer = setTimeout(() => {
+    stageBanner.classList.add('hidden');
+    stageBannerTimer = null;
+  }, durationMs);
+}
+
+function renderLobbyEntryMode() {
+  lobbyError.className = 'form-error';
+  if (inviteCode) {
+    inviteCodeDisplay.textContent = inviteCode;
+    inviteJoinBtn.textContent = `Join Room ${inviteCode}`;
+    inviteEntry.classList.remove('hidden');
+    standardEntry.classList.add('hidden');
+  } else {
+    inviteEntry.classList.add('hidden');
+    standardEntry.classList.remove('hidden');
+  }
+}
+
+function getEffectiveNickname(fallback = 'Explorer') {
+  const nick = nicknameInput.value.trim() || getSavedNickname() || fallback;
+  saveNickname(nick);
+  nicknameInput.value = nick;
+  return nick;
+}
+
+function resetToEntryScreen(clearUrl = true) {
+  clearTimeout(missionCelebrateTimer);
+  missionCelebrateTimer = null;
+  pendingMissionCelebration = false;
+  hideStageBanner();
+  puzzleUI.closeAll();
+  if (debriefDialog.open) debriefDialog.close();
+  if (expiredDialog.open) expiredDialog.close();
+  world.setActive(false);
+  hudTop.classList.add('hidden');
+  objectiveBar.classList.add('hidden');
+  rosterEl.classList.add('hidden');
+  soloBar.classList.add('hidden');
+  warmupCard.classList.add('hidden');
+  minimapWrap.classList.add('hidden');
+  stationDock.classList.add('hidden');
+  interactPrompt.classList.add('hidden');
+  leverBanner.classList.add('hidden');
+  airlockBanner.classList.add('hidden');
+  controlsOverlay.classList.add('hidden');
+  document.body.classList.remove('solo-mode');
+  roomState = null;
+  myPlayerId = null;
+  autoRejoinCode = null;
+  setUnreadDrawer(0);
+  if (clearUrl) {
+    inviteCode = null;
+    roomCodeInput.value = '';
+    history.replaceState(null, '', `/${window.location.search}`);
+  }
+  lobbyWaiting.classList.add('hidden');
+  lobbyEntry.classList.remove('hidden');
+  lobbyError.textContent = '';
+  renderLobbyEntryMode();
+  if (!lobbyDialog.open) lobbyDialog.showModal();
+  nicknameInput.focus();
+  syncPointerUi();
+}
+
+function openRoomExpiredModal(code) {
+  if (code) clearToken(code);
+  net.cancelReconnect();
+  clearTimeout(missionCelebrateTimer);
+  missionCelebrateTimer = null;
+  pendingMissionCelebration = false;
+  hideStageBanner();
+  puzzleUI.closeAll();
+  if (debriefDialog.open) debriefDialog.close();
+  if (lobbyDialog.open) lobbyDialog.close();
+  world.setActive(false);
+  hudTop.classList.add('hidden');
+  objectiveBar.classList.add('hidden');
+  rosterEl.classList.add('hidden');
+  soloBar.classList.add('hidden');
+  warmupCard.classList.add('hidden');
+  minimapWrap.classList.add('hidden');
+  stationDock.classList.add('hidden');
+  interactPrompt.classList.add('hidden');
+  leverBanner.classList.add('hidden');
+  airlockBanner.classList.add('hidden');
+  document.body.classList.remove('solo-mode');
+  roomState = null;
+  myPlayerId = null;
+  autoRejoinCode = null;
+  setUnreadDrawer(0);
+  if (!expiredDialog.open) expiredDialog.showModal();
+  syncPointerUi();
+}
 
 function markWarmup(action) {
   if (warmupDismissed || warmupDone[action]) return;
@@ -265,17 +410,27 @@ const net = createNetClient({
   },
   onMessage(msg) {
     if (msg.type === 'welcome') {
+      autoRejoinCode = null;
+      inviteCode = msg.roomCode;
       myPlayerId = msg.playerId;
       roomState = msg.state;
       serverOffsetMs = (msg.state.serverTime || Date.now()) - Date.now();
       history.replaceState(null, '', `/r/${msg.roomCode}${window.location.search}`);
       lobbyError.textContent = '';
+      lobbyError.className = 'form-error';
+      if (expiredDialog.open) expiredDialog.close();
       renderAll(true);
-      if (msg.reconnected) showToast('Reconnected — position and progress restored.');
+      if (msg.reconnected) showToast('Welcome back — position and progress restored.', 3600);
     } else if (msg.type === 'state') {
       const prevPhase = roomState?.phase;
       roomState = msg.state;
       serverOffsetMs = (msg.state.serverTime || Date.now()) - Date.now();
+      if (prevPhase && prevPhase !== 'playing' && roomState.phase === 'playing') {
+        setUnreadDrawer(0);
+        clearTimeout(missionCelebrateTimer);
+        missionCelebrateTimer = null;
+        pendingMissionCelebration = false;
+      }
       renderAll(false);
       handleEvent(msg.event, prevPhase);
     } else if (msg.type === 'poses') {
@@ -284,8 +439,14 @@ const net = createNetClient({
       puzzleUI.handlePuzzleResult(msg);
     } else if (msg.type === 'error') {
       const text = msg.key ? t(msg.key) : msg.message;
-      if (roomState) showToast(text);
-      else lobbyError.textContent = text;
+      if (msg.key === 'error.room_not_found' && (roomState || autoRejoinCode)) {
+        openRoomExpiredModal(roomState?.code || autoRejoinCode);
+      } else if (roomState) {
+        showToast(text);
+      } else {
+        lobbyError.className = 'form-error';
+        lobbyError.textContent = text;
+      }
       sfx.error();
     }
   }
@@ -305,7 +466,8 @@ const puzzleUI = createPuzzleUI({
     }
     return ok;
   },
-  onFeedback: (kind) => (kind === 'ok' ? sfx.unlock() : sfx.error())
+  onFeedback: (kind) => (kind === 'ok' ? sfx.unlock() : sfx.error()),
+  onDrawerOpen: () => setUnreadDrawer(0)
 });
 
 function interactWith(target) {
@@ -342,6 +504,9 @@ const world = createWorld(document.getElementById('scene'), {
 function handleEvent(ev, prevPhase) {
   if (!ev) return;
   const sc = getScenario(roomState?.difficulty || 'medium', roomState?.seed);
+  const me = roomState?.players?.find((p) => p.id === myPlayerId);
+  const drawerOpen = document.getElementById('drawer-dialog')?.open;
+
   if (ev.kind === 'difficulty_changed') {
     showToast(`Difficulty set to ${t(DIFFICULTIES[ev.difficulty]?.labelKey || ev.difficulty)}`, 2400);
   } else if (ev.kind === 'seed_changed') {
@@ -351,18 +516,44 @@ function handleEvent(ev, prevPhase) {
   } else if (ev.kind === 'split_labs') {
     sfx.door();
     puzzleUI.closeAll();
-    showToast(t('toast.labs_split'), 6000);
+    const myWing = me?.wing === 'lab_b' ? 'lab_b' : 'lab_a';
+    showStageBanner({
+      variant: 'room',
+      eyebrow: 'ROOM 1 CLEARED · BULKHEAD ENGAGED',
+      title: `Welcome to ${t(ROOMS[myWing]?.nameKey || myWing)}`,
+      sub: 'You hold the opposite wing’s schematic — share it across the glass!',
+      durationMs: 3200
+    });
   } else if (ev.kind === 'enter_core') {
     sfx.door();
     puzzleUI.closeAll();
-    showToast(t('toast.enter_core'), 6000);
+    showStageBanner({
+      variant: 'room',
+      eyebrow: 'ROOM 2 CLEARED · LABS COMPLETE',
+      title: 'Room 3: The Server Core',
+      sub: 'Solve all 4 stations in parallel, then unlock the Central Core Console.',
+      durationMs: 3200
+    });
   } else if (ev.kind === 'enter_airlock') {
     sfx.door();
     puzzleUI.closeAll();
-    showToast(t('toast.enter_airlock'), 6000);
+    showStageBanner({
+      variant: 'room',
+      eyebrow: 'ROOM 3 CLEARED · CORE UNLOCKED',
+      title: 'Room 4: Escape Airlock',
+      sub: 'Recall all 4 Room Seals at the pedestal, then launch together!',
+      durationMs: 3200
+    });
   } else if (ev.kind === 'airlock_unlocked') {
     sfx.unlock();
-    showToast(t('toast.airlock_unlocked'), 6000);
+    const solver = `${ev.symbol ? `${ev.symbol} ` : ''}${ev.by || 'Team'}`;
+    showStageBanner({
+      variant: 'station',
+      eyebrow: 'AIRLOCK ARMED · READY FOR LAUNCH',
+      title: `✓ ${t(ev.puzzleShortKey || 'puzzle.airlock_recall.short')} cleared by ${solver}`,
+      sub: 'Everyone click Ready for Launch (2s hold)!',
+      durationMs: 3400
+    });
   } else if (ev.kind === 'airlock_cancelled') {
     sfx.error();
     showToast(t('toast.airlock_cancelled'), 3500);
@@ -371,15 +562,26 @@ function handleEvent(ev, prevPhase) {
   } else if (ev.kind === 'clue_shared') {
     sfx.clue();
     const clue = sc.clues[ev.clueId];
+    if (!drawerOpen && ev.by !== me?.nickname) setUnreadDrawer(unreadDrawerCount + 1);
     showToast(`${ev.symbol} ${ev.by} shared "${clue ? t(clue.shortKey) : ev.clueId}" across the glass!`, 5000);
   } else if (ev.kind === 'note_posted' && ev.note) {
+    if (!drawerOpen && ev.note.author !== me?.nickname) setUnreadDrawer(unreadDrawerCount + 1);
     showToast(`${ev.note.symbol} ${ev.note.author}: ${ev.note.text}`, 4500);
   } else if (ev.kind === 'ping' && ev.ping) {
     sfx.ping();
     showToast(`${ev.ping.symbol} ${ev.ping.author} pinged ${ev.ping.targetId ? 'a station' : 'ahead'}`, 2600);
   } else if (ev.kind === 'puzzle_solved') {
     sfx.unlock();
-    if (ev.key) showToast(t(ev.key), 4500);
+    const solver = `${ev.symbol ? `${ev.symbol} ` : ''}${ev.by || 'Team'}`;
+    const stationLabel = t(ev.puzzleShortKey || ev.puzzleId || 'Station');
+    const progText = ev.totalCount ? ` · ${ev.solvedCount}/${ev.totalCount} COMPLETE` : '';
+    showStageBanner({
+      variant: 'station',
+      eyebrow: `STATION CLEARED${progText}`,
+      title: `✓ ${stationLabel} cleared by ${solver}`,
+      sub: ev.key ? t(ev.key) : '',
+      durationMs: 3200
+    });
   } else if (ev.kind === 'lever_armed') {
     sfx.lever();
     const lv = sc.levers[ev.leverId];
@@ -390,7 +592,29 @@ function handleEvent(ev, prevPhase) {
   } else if (ev.kind === 'escaped' && prevPhase !== 'escaped') {
     sfx.escape();
     puzzleUI.closeAll();
-    showToast(t('toast.escaped'), 6000);
+    world.exitLock();
+    pendingMissionCelebration = true;
+    const diffLabel = t(DIFFICULTIES[ev.difficulty || roomState?.difficulty]?.labelKey || 'Medium').toUpperCase();
+    showStageBanner({
+      variant: 'mission',
+      eyebrow: `SECTOR 8 ESCAPED · ${diffLabel}`,
+      title: '✓ MISSION CLEARED',
+      sub: 'Bulkheads open — your whole team escaped together!',
+      durationMs: 1700
+    });
+    clearTimeout(missionCelebrateTimer);
+    missionCelebrateTimer = setTimeout(() => {
+      missionCelebrateTimer = null;
+      pendingMissionCelebration = false;
+      hideStageBanner();
+      if (roomState?.phase === 'escaped' && !debriefDialog.open) {
+        debriefDialog.showModal();
+        syncPointerUi();
+      }
+    }, 1550);
+  } else if (ev.kind === 'replay_vote' && ev.vote) {
+    const label = ev.vote === 'back_to_lobby' ? 'voted Back to Lobby' : 'voted Play Again';
+    showToast(`${ev.by} ${label}`, 2400);
   }
 }
 
@@ -501,6 +725,7 @@ function renderAll(forceSnap = false) {
     stationDock.classList.remove('hidden');
 
     const wing = me?.wing || 'intake';
+    document.body.classList.toggle('solo-mode', Boolean(roomState.soloMode));
     if (roomState.soloMode) {
       soloBar.classList.remove('hidden');
       const inLabs = wing === 'lab_a' || wing === 'lab_b';
@@ -523,6 +748,19 @@ function renderAll(forceSnap = false) {
     objectiveText.textContent = t(getRoomObjectiveKey(wing, roomState.difficulty));
 
     rosterEl.innerHTML = '';
+    const rosterHeader = document.createElement('button');
+    rosterHeader.type = 'button';
+    rosterHeader.className = 'roster-header';
+    rosterHeader.setAttribute('aria-expanded', String(!rosterCollapsed));
+    rosterHeader.innerHTML = `<span>Team (${roomState.players.length})</span><span>${rosterCollapsed ? '▸' : '▾'}</span>`;
+    rosterHeader.addEventListener('click', () => {
+      rosterCollapsed = !rosterCollapsed;
+      rosterList.classList.toggle('collapsed', rosterCollapsed);
+      rosterHeader.setAttribute('aria-expanded', String(!rosterCollapsed));
+      rosterHeader.lastElementChild.textContent = rosterCollapsed ? '▸' : '▾';
+    });
+    const rosterList = document.createElement('div');
+    rosterList.className = `roster-list${rosterCollapsed ? ' collapsed' : ''}`;
     for (const p of roomState.players) {
       const row = document.createElement('div');
       row.className = `roster-item${p.connected ? '' : ' disconnected'}`;
@@ -533,8 +771,9 @@ function renderAll(forceSnap = false) {
         ? (p.airlockReady ? 'READY' : 'WAIT')
         : t(ROOMS[p.wing]?.shortKey || p.wing);
       row.append(sym, name, w);
-      rosterEl.appendChild(row);
+      rosterList.appendChild(row);
     }
+    rosterEl.append(rosterHeader, rosterList);
 
     if (roomState.airlock?.unlocked && wing === 'airlock') {
       airlockBanner.classList.remove('hidden');
@@ -560,7 +799,8 @@ function renderAll(forceSnap = false) {
     warmupCard.classList.add('hidden');
     minimapWrap.classList.add('hidden');
     interactPrompt.classList.add('hidden');
-    if (!debriefDialog.open) debriefDialog.showModal();
+    document.body.classList.remove('solo-mode');
+    if (!debriefDialog.open && !pendingMissionCelebration) debriefDialog.showModal();
 
     const totalMs = roomState.escapedAt && roomState.startedAt ? roomState.escapedAt - roomState.startedAt : 0;
     debriefEyebrow.textContent = `Sector 8 Cleared · ${t(diffDef.labelKey)} · Seed ${roomState.seed}`;
@@ -585,6 +825,23 @@ function renderAll(forceSnap = false) {
       card.className = 'stat-card';
       card.innerHTML = `<div class="stat-value">${s.value}</div><div class="stat-label">${s.label}</div>`;
       debriefStats.appendChild(card);
+    }
+
+    const connected = roomState.players.filter((p) => p.connected);
+    const voted = connected.filter((p) => p.replayVote);
+    const lobbyVotes = voted.filter((p) => p.replayVote === 'back_to_lobby').length;
+    const myVote = me?.replayVote || null;
+    playAgainBtn.classList.toggle('btn-voted', myVote === 'play_again');
+    backLobbyBtn.classList.toggle('btn-voted', myVote === 'back_to_lobby');
+    playAgainBtn.textContent = myVote === 'play_again' ? '✓ Voted: Play Again' : 'Play Again';
+    backLobbyBtn.textContent = myVote === 'back_to_lobby' ? '✓ Voted: Lobby' : 'Back to Lobby';
+    if (connected.length <= 1) {
+      debriefVoteStatus.textContent = '';
+    } else if (voted.length === 0) {
+      debriefVoteStatus.textContent = 'Take your time — the next round starts once everyone votes.';
+    } else {
+      const note = lobbyVotes > 0 ? ' (heading to Lobby)' : '';
+      debriefVoteStatus.textContent = `${voted.length}/${connected.length} teammates ready for next round${note} — waiting for others.`;
     }
   }
   syncPointerUi();
@@ -619,12 +876,44 @@ setInterval(() => {
 
 createRoomBtn.addEventListener('click', () => {
   lobbyError.textContent = '';
-  net.createRoom(nicknameInput.value.trim() || 'Explorer', false);
+  net.createRoom(getEffectiveNickname('Explorer'), false);
 });
 
 soloPracticeBtn.addEventListener('click', () => {
   lobbyError.textContent = '';
-  net.createRoom(nicknameInput.value.trim() || 'Host', true);
+  net.createRoom(getEffectiveNickname('Host'), true);
+});
+
+inviteJoinBtn.addEventListener('click', () => {
+  if (!inviteCode) return;
+  lobbyError.textContent = '';
+  net.joinRoom(inviteCode, getEffectiveNickname('Explorer'));
+});
+
+switchStandardBtn.addEventListener('click', () => {
+  inviteCode = null;
+  roomCodeInput.value = '';
+  history.replaceState(null, '', `/${window.location.search}`);
+  renderLobbyEntryMode();
+});
+
+nicknameInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  lobbyError.textContent = '';
+  if (inviteCode) {
+    net.joinRoom(inviteCode, getEffectiveNickname('Explorer'));
+  } else if (roomCodeInput.value.trim()) {
+    net.joinRoom(roomCodeInput.value.trim().toUpperCase(), getEffectiveNickname('Explorer'));
+  } else {
+    net.createRoom(getEffectiveNickname('Explorer'), false);
+  }
+});
+
+leaveRoomBtn.addEventListener('click', () => {
+  if (roomState?.code) clearToken(roomState.code);
+  net.leaveRoom();
+  resetToEntryScreen(true);
 });
 
 soloHopBtn.addEventListener('click', () => net.send({ type: 'solo_switch_lab' }));
@@ -646,7 +935,7 @@ joinForm.addEventListener('submit', (e) => {
   const code = roomCodeInput.value.trim().toUpperCase();
   if (!code) { lobbyError.textContent = 'Enter a room code to join.'; return; }
   lobbyError.textContent = '';
-  net.joinRoom(code, nicknameInput.value.trim() || 'Explorer');
+  net.joinRoom(code, getEffectiveNickname('Explorer'));
 });
 
 diffBtns.forEach((btn) => {
@@ -710,8 +999,25 @@ unstuckBtn.addEventListener('click', () => world.teleportToSpawn());
 interactBtn.addEventListener('click', () => interactWith(focusedTarget));
 pingBtn.addEventListener('click', () => world.triggerPing());
 muteBtn.addEventListener('click', () => { muteBtn.setAttribute('aria-pressed', String(toggleMute())); });
-playAgainBtn.addEventListener('click', () => net.send({ type: 'play_again' }));
-backLobbyBtn.addEventListener('click', () => net.send({ type: 'back_to_lobby' }));
+playAgainBtn.addEventListener('click', () => {
+  const me = roomState?.players?.find((p) => p.id === myPlayerId);
+  net.send({ type: 'play_again', cancel: me?.replayVote === 'play_again' });
+});
+backLobbyBtn.addEventListener('click', () => {
+  const me = roomState?.players?.find((p) => p.id === myPlayerId);
+  net.send({ type: 'back_to_lobby', cancel: me?.replayVote === 'back_to_lobby' });
+});
+newRoomBtn.addEventListener('click', () => {
+  if (roomState?.code) clearToken(roomState.code);
+  net.leaveRoom();
+  resetToEntryScreen(true);
+  net.createRoom(getEffectiveNickname('Explorer'), false);
+});
+expiredHomeBtn.addEventListener('click', () => resetToEntryScreen(true));
+expiredCreateBtn.addEventListener('click', () => {
+  resetToEntryScreen(true);
+  net.createRoom(getEffectiveNickname('Explorer'), false);
+});
 
 window.addEventListener('keydown', (e) => {
   if (!roomState || roomState.phase !== 'playing') return;
@@ -721,4 +1027,11 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyM') muteBtn.setAttribute('aria-pressed', String(toggleMute()));
 });
 
+renderLobbyEntryMode();
 lobbyDialog.showModal();
+if (inviteCode && getSavedToken(inviteCode)) {
+  autoRejoinCode = inviteCode;
+  lobbyError.className = 'form-error form-info';
+  lobbyError.textContent = `Rejoining Room ${inviteCode}…`;
+  net.joinRoom(inviteCode, getSavedNickname() || 'Explorer');
+}

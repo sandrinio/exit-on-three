@@ -22,7 +22,7 @@
     </div>
     <div class="hud-group">
       <span id="timer" class="pill mono" aria-label="Elapsed time">00:00</span>
-      <button id="drawer-btn" class="btn-chip" type="button">Clues <kbd>Tab</kbd></button>
+      <button id="drawer-btn" class="btn-chip" type="button">Clues <kbd>Tab</kbd><span id="drawer-unread-badge" class="unread-badge hidden" aria-label="Unread clues or notes">0</span></button>
       <button id="look-mode-btn" class="btn-chip" type="button" data-mode="follow" title="Switch between Mouse-Follow and Click-Drag camera">Look: Mouse</button>
       <button id="controls-btn" class="btn-chip" type="button">Keys</button>
       <button id="unstuck-btn" class="btn-chip" type="button" title="Snap back to room spawn">Unstuck <kbd>U</kbd></button>
@@ -33,6 +33,12 @@
   <section id="objective-bar" class="hud-objective hidden" aria-live="polite">
     <span id="objective-text"></span>
   </section>
+
+  <div id="stage-banner" class="stage-banner hidden" role="status" aria-live="assertive">
+    <div id="stage-banner-eyebrow" class="stage-banner-eyebrow"></div>
+    <div id="stage-banner-title" class="stage-banner-title"></div>
+    <div id="stage-banner-sub" class="stage-banner-sub"></div>
+  </div>
 
   <aside id="lever-banner" class="lever-banner hidden" aria-live="assertive">
     <span id="lever-banner-text"></span>
@@ -119,7 +125,13 @@
           <input id="nickname-input" type="text" maxlength="24" placeholder="e.g. Alex" autocomplete="nickname" autofocus>
         </label>
 
-        <div class="lobby-actions">
+        <div id="invite-entry" class="lobby-actions hidden">
+          <div class="invite-callout">You were invited to Room <strong id="invite-code-display" class="mono"></strong></div>
+          <button id="invite-join-btn" class="btn-primary" type="button">Join Room</button>
+          <button id="switch-standard-btn" class="btn-link" type="button">Or create a new room / enter another code</button>
+        </div>
+
+        <div id="standard-entry" class="lobby-actions">
           <button id="create-room-btn" class="btn-primary" type="button">Create New Room</button>
           <span class="or-divider">or</span>
           <form id="join-form" class="join-inline">
@@ -129,6 +141,7 @@
           <button id="solo-practice-btn" class="btn-secondary solo-entry-btn" type="button">Solo Practice (1 Player)</button>
         </div>
         <p id="lobby-error" class="form-error" role="alert"></p>
+        <p class="mobile-note">Tip: Best experienced on a laptop alongside your call.</p>
       </div>
 
       <div id="lobby-waiting" class="hidden">
@@ -164,6 +177,7 @@
         <div class="lobby-ready-row">
           <button id="ready-btn" class="btn-primary" type="button">I'm Ready</button>
           <span id="ready-status" class="muted"></span>
+          <button id="leave-room-btn" class="btn-secondary lobby-leave-btn" type="button">Leave Room</button>
         </div>
       </div>
     </div>
@@ -240,13 +254,33 @@
   <!-- Debrief Modal -->
   <dialog id="debrief-dialog" aria-labelledby="debrief-title">
     <div class="modal-card modal-debrief">
+      <div class="mission-cleared-hero">
+        <span class="mission-cleared-badge">✓ MISSION CLEARED</span>
+      </div>
       <p id="debrief-eyebrow" class="eyebrow">Sector 8 Cleared</p>
       <h1 id="debrief-title">You Escaped Together!</h1>
       <p class="subtitle">The facility bulkheads are open and your team is clear.</p>
       <div id="debrief-stats" class="stats-grid"></div>
+      <p id="debrief-vote-status" class="debrief-vote-status muted small" role="status"></p>
       <div class="modal-foot debrief-actions">
         <button id="back-lobby-btn" class="btn-secondary" type="button">Back to Lobby</button>
         <button id="play-again-btn" class="btn-primary" type="button" autofocus>Play Again</button>
+      </div>
+      <div class="debrief-solo-link">
+        <button id="new-room-btn" class="btn-link" type="button">Or start a brand-new room on your own</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Room Expired Recovery Modal -->
+  <dialog id="expired-dialog" aria-labelledby="expired-title">
+    <div class="modal-card">
+      <p class="eyebrow">Session Ended</p>
+      <h1 id="expired-title">Room Expired or Closed</h1>
+      <p class="subtitle">This room is no longer active — it may have expired or the server restarted. You can head back home or spin up a fresh room right away.</p>
+      <div class="modal-foot">
+        <button id="expired-home-btn" class="btn-secondary" type="button">Back to Home</button>
+        <button id="expired-create-btn" class="btn-primary" type="button" autofocus>Create New Room</button>
       </div>
     </div>
   </dialog>

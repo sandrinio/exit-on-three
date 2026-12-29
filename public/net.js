@@ -28,6 +28,36 @@ export function saveToken(roomCode, token) {
   }
 }
 
+export function clearToken(roomCode) {
+  try {
+    getStorage().removeItem(tokenKey(roomCode));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function nicknameKey() {
+  const suffix = sessionOverride ? `:${sessionOverride}` : '';
+  return `e3_nickname${suffix}`;
+}
+
+export function getSavedNickname() {
+  try {
+    return getStorage().getItem(nicknameKey()) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveNickname(nickname) {
+  try {
+    const clean = String(nickname || '').trim().slice(0, 24);
+    if (clean) getStorage().setItem(nicknameKey(), clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function createNetClient({ onMessage, onStatus }) {
   let ws = null;
   let lastJoin = null;
@@ -69,8 +99,8 @@ export function createNetClient({ onMessage, onStatus }) {
     });
 
     ws.addEventListener('close', () => {
-      onStatus?.('closed');
       if (!manualClose && lastJoin) {
+        onStatus?.('closed');
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(connect, 1500);
       }
@@ -118,11 +148,27 @@ export function createNetClient({ onMessage, onStatus }) {
     send({ type: 'pose', ...pose });
   }
 
+  function leaveRoom() {
+    send({ type: 'leave_room' });
+    manualClose = true;
+    lastJoin = null;
+    clearTimeout(reconnectTimer);
+    onStatus?.('open');
+    ws?.close();
+  }
+
+  function cancelReconnect() {
+    manualClose = true;
+    lastJoin = null;
+    clearTimeout(reconnectTimer);
+    onStatus?.('open');
+  }
+
   function close() {
     manualClose = true;
     clearTimeout(reconnectTimer);
     ws?.close();
   }
 
-  return { connect, send, createRoom, joinRoom, sendPose, close };
+  return { connect, send, createRoom, joinRoom, sendPose, leaveRoom, cancelReconnect, close };
 }

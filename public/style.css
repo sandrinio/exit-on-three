@@ -37,7 +37,7 @@ body[data-look-mode="drag"] #scene:active { cursor: grabbing; }
 
 .lock-hint {
   position: fixed;
-  bottom: 72px;
+  bottom: 68px;
   left: 50%;
   transform: translateX(-50%);
   padding: 5px 12px;
@@ -46,6 +46,7 @@ body[data-look-mode="drag"] #scene:active { cursor: grabbing; }
   border: 1px solid var(--border);
   color: var(--muted);
   font-size: 0.78rem;
+  white-space: nowrap;
   pointer-events: none;
   z-index: 8;
   backdrop-filter: blur(6px);
@@ -145,7 +146,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   top: 56px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: min(740px, calc(100vw - 32px));
+  max-width: min(540px, calc(100vw - 460px));
   padding: 7px 14px;
   border-radius: 999px;
   background: rgba(11, 16, 25, 0.84);
@@ -155,6 +156,77 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   backdrop-filter: blur(8px);
   z-index: 9;
   pointer-events: none;
+}
+@media (max-width: 899px) {
+  .hud-objective { max-width: calc(100vw - 32px); top: 96px; }
+}
+
+/* Shared Celebration & Room Transition Banner (UX-04, UX-15) */
+.stage-banner {
+  position: fixed;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: min(320px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 12px 18px;
+  border-radius: 14px;
+  background: rgba(10, 18, 32, 0.94);
+  border: 1.5px solid var(--green);
+  text-align: center;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  z-index: 25;
+  pointer-events: none;
+  animation: banner-in 0.22s ease-out;
+}
+.stage-banner[data-variant="station"] {
+  border-color: var(--green);
+  background: linear-gradient(180deg, rgba(6, 78, 59, 0.92), rgba(10, 18, 32, 0.95));
+}
+.stage-banner[data-variant="room"] {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, rgba(12, 74, 110, 0.94), rgba(10, 18, 32, 0.96));
+  min-width: min(360px, calc(100vw - 32px));
+  padding: 16px 24px;
+}
+.stage-banner[data-variant="mission"] {
+  top: 28%;
+  min-width: min(400px, calc(100vw - 32px));
+  padding: 26px 34px;
+  border-width: 2px;
+  border-color: var(--green);
+  background: linear-gradient(180deg, rgba(6, 95, 70, 0.96), rgba(9, 20, 32, 0.97));
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35), 0 28px 80px rgba(0, 0, 0, 0.65);
+}
+.stage-banner-eyebrow {
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--green);
+}
+.stage-banner[data-variant="room"] .stage-banner-eyebrow { color: var(--accent); }
+.stage-banner-title {
+  margin-top: 3px;
+  font-size: 1.15rem;
+  font-weight: 750;
+  color: #f8fafc;
+}
+.stage-banner[data-variant="room"] .stage-banner-title { font-size: 1.32rem; }
+.stage-banner[data-variant="mission"] .stage-banner-title { font-size: 1.9rem; color: #ecfdf5; }
+.stage-banner-sub {
+  margin-top: 4px;
+  font-size: 0.86rem;
+  color: #cbd5e1;
+}
+@keyframes banner-in {
+  from { opacity: 0; transform: translate(-50%, -8px) scale(0.97); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-banner { animation: none; }
 }
 
 .lever-banner, .airlock-banner {
@@ -201,12 +273,42 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-width: 195px;
+  width: 195px;
+  max-height: calc(100vh - 265px);
   z-index: 8;
-  pointer-events: none;
+  pointer-events: auto;
 }
+.roster-header {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(11, 16, 25, 0.84);
+  border: 1px solid var(--border);
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  width: 100%;
+}
+.roster-header:hover { border-color: var(--accent); color: var(--text); }
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.roster-list.collapsed { display: none; }
 .roster-item {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 7px;
   padding: 4px 9px;
@@ -223,7 +325,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   right: 12px;
   bottom: 12px;
   width: 220px;
-  max-height: calc(100vh - 90px);
+  max-height: calc(100vh - 300px);
   overflow-y: auto;
   padding: 10px;
   border-radius: var(--radius);
@@ -412,10 +514,51 @@ dialog::backdrop {
   font-size: 0.86rem;
 }
 .lobby-player-chip.ready { border-color: var(--green); }
-.lobby-ready-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.lobby-ready-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.lobby-leave-btn { margin-left: auto; font-size: 0.84rem; padding: 7px 12px; }
+.invite-callout {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  text-align: center;
+  font-size: 0.94rem;
+}
+.invite-callout strong { color: var(--accent); letter-spacing: 0.1em; }
+.btn-link {
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.83rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 4px 6px;
+}
+.btn-link:hover { color: var(--text); }
+.btn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mobile-note { display: none; margin: 10px 0 0; font-size: 0.8rem; color: var(--amber); text-align: center; }
+@media (max-width: 720px), (pointer: coarse) {
+  .mobile-note { display: block; }
+}
+.unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--pink);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+#drawer-btn.has-unread { border-color: var(--pink); }
 .hint-line { margin: 0; font-size: 0.84rem; color: var(--muted); }
 .form-error { color: var(--danger); font-size: 0.86rem; min-height: 1.2em; margin: 10px 0 0; }
 .form-ok { color: var(--green); }
+.form-info { color: var(--accent); }
 
 /* Clue Viewer */
 .clue-body {
@@ -594,11 +737,34 @@ dialog::backdrop {
 .note-form input { flex: 1; }
 
 /* Debrief */
+.mission-cleared-hero {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.mission-cleared-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+  border: 2px solid var(--green);
+  color: #ecfdf5;
+  font-family: var(--mono);
+  font-weight: 800;
+  font-size: 0.92rem;
+  letter-spacing: 0.1em;
+  box-shadow: 0 0 24px rgba(52, 211, 153, 0.28);
+}
 .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
 .stat-card { background: #0a1220; border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; }
 .stat-value { font-size: 1.25rem; font-weight: 700; font-family: var(--mono); color: var(--accent); }
 .stat-label { font-size: 0.74rem; color: var(--muted); margin-top: 3px; }
+.debrief-vote-status { margin: 12px 0 0; text-align: center; min-height: 1.2em; }
 .debrief-actions { justify-content: space-between; }
+.btn-voted { border-color: var(--green) !important; box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.45); }
+.debrief-solo-link { margin-top: 8px; text-align: center; }
 
 /* Minimap, Warm-Up & Solo Practice */
 .solo-entry-btn { margin-top: 2px; border-style: dashed; }
@@ -628,9 +794,9 @@ dialog::backdrop {
 
 .warmup-card {
   position: fixed;
-  left: 184px;
-  bottom: 12px;
-  width: 245px;
+  top: 58px;
+  right: 12px;
+  width: 220px;
   padding: 10px 12px;
   border-radius: 12px;
   background: rgba(11, 16, 25, 0.88);
@@ -638,6 +804,7 @@ dialog::backdrop {
   backdrop-filter: blur(8px);
   z-index: 9;
 }
+body.solo-mode .warmup-card { top: 170px; }
 .warmup-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .warmup-close { background: transparent; color: var(--muted); padding: 0 4px; font-size: 0.85rem; }
 .warmup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 0.8rem; }
@@ -669,7 +836,7 @@ dialog::backdrop {
   font-size: 0.8rem;
 }
 
-.controls-overlay { bottom: 205px; }
+.controls-overlay { bottom: 12px; left: 192px; }
 
 .conn-banner {
   position: fixed;
